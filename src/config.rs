@@ -366,6 +366,9 @@ pub struct EngineSettings {
     pub controller_invert_y: bool,
     pub touch_controls: bool,
     pub touch_sensitivity: f32,
+    pub relay_address: String,
+    pub relay_secret: String,
+    pub relay_enable_wan_tunnel: bool,
 }
 
 impl Default for EngineSettings {
@@ -438,6 +441,9 @@ impl Default for EngineSettings {
             controller_invert_y: false,
             touch_controls: false,
             touch_sensitivity: 1.0,
+            relay_address: "192.168.0.146:30000".into(),
+            relay_secret: "vortex-friends-only".into(),
+            relay_enable_wan_tunnel: false,
         }
     }
 }
@@ -636,6 +642,13 @@ impl EngineSettings {
             if !loaded.p2_skin.trim().is_empty() {
                 self.p2_skin = loaded.p2_skin;
             }
+            if !loaded.relay_address.trim().is_empty() {
+                self.relay_address = loaded.relay_address;
+            }
+            if !loaded.relay_secret.trim().is_empty() {
+                self.relay_secret = loaded.relay_secret;
+            }
+            self.relay_enable_wan_tunnel = loaded.relay_enable_wan_tunnel;
         }
     }
 }
@@ -733,6 +746,9 @@ impl MinetestConfig {
         m.insert("cubex_player_skin".into(), "default".into());
         m.insert("cubex_p2_skin".into(), "default".into());
         m.insert("cubex_touch_sens".into(), "1.00".into());
+        m.insert("cubex_relay_address".into(), "192.168.0.146:30000".into());
+        m.insert("cubex_relay_secret".into(), "vortex-friends-only".into());
+        m.insert("cubex_relay_wan_tunnel".into(), "false".into());
         m
     }
 
@@ -910,6 +926,17 @@ impl MinetestConfig {
         }
         es.touch_controls = self.get_bool("cubex_touch_controls", false);
         es.touch_sensitivity = self.get_f32("cubex_touch_sens", 1.0).clamp(0.25, 3.0);
+        if let Some(ra) = self.get("cubex_relay_address") {
+            if !ra.trim().is_empty() {
+                es.relay_address = ra.trim().to_string();
+            }
+        }
+        if let Some(rs) = self.get("cubex_relay_secret") {
+            if !rs.trim().is_empty() {
+                es.relay_secret = rs.trim().to_string();
+            }
+        }
+        es.relay_enable_wan_tunnel = self.get_bool("cubex_relay_wan_tunnel", false);
         es.gamerules = Gamerules {
             keep_inventory: self.get_bool("mcl_keepInventory", true),
             do_daylight_cycle: self.get_bool("cubex_do_daylight_cycle", true),
@@ -986,6 +1013,9 @@ impl MinetestConfig {
         self.set("cubex_player_skin", &es.player_skin);
         self.set("cubex_p2_skin", &es.p2_skin);
         self.set("cubex_touch_sens", format!("{:.2}", es.touch_sensitivity));
+        self.set("cubex_relay_address", &es.relay_address);
+        self.set("cubex_relay_secret", &es.relay_secret);
+        self.set("cubex_relay_wan_tunnel", es.relay_enable_wan_tunnel);
         self.set("mcl_keepInventory", es.gamerules.keep_inventory);
         self.set("cubex_do_daylight_cycle", es.gamerules.do_daylight_cycle);
         self.set("enable_pvp", es.gamerules.pvp);
@@ -1180,6 +1210,32 @@ mod tests {
         let back = mt_reloaded.to_engine_settings("default");
         assert_eq!(back.player_skin, "carterpcs.png");
         assert_eq!(back.p2_skin, "default");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn relay_settings_persist_across_toml_and_overlay() {
+        let dir = std::env::temp_dir().join(format!("cubex_relay_cfg_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let toml_path = dir.join("settings.toml");
+
+        let mut es = EngineSettings::default();
+        assert_eq!(es.relay_address, "192.168.0.146:30000");
+        assert_eq!(es.relay_secret, "vortex-friends-only");
+        assert!(!es.relay_enable_wan_tunnel);
+
+        es.relay_address = "192.168.0.200:31234".into();
+        es.relay_secret = "custom-secret".into();
+        es.relay_enable_wan_tunnel = true;
+        es.save_toml(&toml_path).unwrap();
+
+        let mut overlaid = EngineSettings::default();
+        overlaid.overlay_graphics_from_toml(&toml_path);
+        assert_eq!(overlaid.relay_address, "192.168.0.200:31234");
+        assert_eq!(overlaid.relay_secret, "custom-secret");
+        assert!(overlaid.relay_enable_wan_tunnel);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

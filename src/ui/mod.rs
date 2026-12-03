@@ -4,6 +4,7 @@ pub mod formspec;
 pub mod hud;
 pub mod loading_screen;
 pub mod pause_menu;
+pub mod private_server;
 pub mod splash_screen;
 pub mod theme;
 pub mod title_screen;

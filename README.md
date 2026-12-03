@@ -1,8 +1,8 @@
-> **Early Beta:** `cubex-rs` is currently in active Beta. Core survival, Overworld/Nether, Mineclonia modding, and local split-screen work today; **The End** dimension and full **WAN multiplayer** (`CBX-...` invites / `playit.gg` / `--dedicated`) are still in progress.
+> **Early Beta:** `cubex-rs` is currently in active Beta. Core survival, Overworld/Nether, Mineclonia modding, and local split-screen work today; **Private Server & Built-In `playit.gg` WAN Tunneling (`ALPHA`)** is available experimentally, while **The End** dimension and public/dedicated WAN multiplayer remain in progress.
 
 # Cubex-RS
 
-`cubex-rs` is a native Linux Rust voxel engine powered by `winit`, `wgpu` (Vulkan), `egui`, `rayon`, and embedded LuaJIT (`mlua` vendored). It implements the Luanti / Mineclonia Lua modding API (`core.*` / `minetest.*`) so Mineclonia mods, resource packs, schemas, and entities run directly on native GPU rendering.
+`cubex-rs` is a native cross-platform Rust voxel engine powered by `winit`, `wgpu` (Vulkan / Metal / DirectX 12), `egui`, `rayon`, and embedded LuaJIT (`mlua` vendored). It implements the Luanti / Mineclonia Lua modding API (`core.*` / `minetest.*`) so Mineclonia mods, resource packs, schemas, and entities run directly on native GPU rendering.
 
 ## Features
 
@@ -18,12 +18,14 @@
   - Physical mobs and falling nodes (`__builtin:falling_node`) with straight-down gravity and solid grid re-placement, plus `Keep Inventory on Death` (on by default) and per-viewport respawn screens.
 - **Local Split-Screen:**
   - Local co-op for up to 4 players across split-screen viewports or multiple displays, gamepad support (`gilrs`), and touch controls.
+- **Private Server & Built-In `playit.gg` WAN Tunneling (`ALPHA`):**
+  - Host/join private rooms over a lightweight UDP relay (`<host>:<port>#CBX-<CODE>`) with optional room passwords, non-blocking transform and block-edit sync, 5-second keepalives, and one-click `playit.gg` WAN tunnel setup/account linking inside the engine UI.
 
 ## Prerequisites
 
 - **Rust toolchain:** `cargo` and `rustc` (2021 edition)
 - **C compiler:** `gcc` / `clang` (`.cargo/config.toml` sets `CFLAGS=-std=gnu11` for vendored LuaJIT)
-- **Graphics:** Vulkan-capable GPU driver
+- **Graphics:** Metal (Apple Silicon macOS), DirectX 12 / Vulkan (Windows), or Vulkan-capable GPU driver (Linux)
 - **Game assets:** Luanti `builtin/` and `mineclonia` game directory (resolved from `~/.minetest/games/mineclonia`, `CUBEX_GAME_DIR`, and `CUBEX_BUILTIN_DIR`)
 
 ## Building & Running
@@ -44,7 +46,7 @@ cargo build --release
 
 ## Roadmap
 
-- **WAN / Dedicated Server Multiplayer:** Remote server browser, direct connect, `CBX-...` invite codes, `playit.gg` WAN tunneling, and `--dedicated` headless multiplayer server hosting.
+- **Multiplayer Scalability:** Public server browser, full chunk delta streaming, and `--dedicated` headless multiplayer server hosting.
 
 ## Controls (Default)
 

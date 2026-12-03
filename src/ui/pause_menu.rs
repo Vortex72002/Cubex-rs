@@ -2,9 +2,13 @@ use egui::{Align2, Color32, Pos2, Rect, Stroke, Vec2};
 use std::collections::HashMap;
 
 use crate::config::{EngineSettings, GraphicsPreset, MinetestConfig};
+use crate::network::relay::PrivateServerSessionInfo;
 use crate::network::tunnel::PlayitTunnelManager;
 use crate::physics::GameMode;
 use crate::textures::{is_carterpcs_skin, ResourcePackInfo, SkinInfo};
+use crate::ui::private_server::{
+    paint_private_server_panel, PrivateServerAction, PrivateServerUiState,
+};
 use crate::ui::theme::{
     mc_button, mc_button_styled, mc_button_with_sound, mc_shadow_text, mc_slider_f32,
     paint_pause_overlay, paint_player_skin_card, McTheme,
@@ -39,6 +43,7 @@ pub enum PauseAction {
     StopLan,
     StartTunnel,
     StopTunnel,
+    PrivateServer(PrivateServerAction),
 }
 
 pub struct PauseMenuState {
@@ -55,6 +60,7 @@ pub struct PauseMenuState {
     pub available_skins: Vec<SkinInfo>,
     pub skin_edit_slot: usize,
     pub skin_preview_handles: HashMap<String, egui::TextureHandle>,
+    pub private_server: PrivateServerUiState,
 }
 
 impl Default for PauseMenuState {
@@ -70,6 +76,7 @@ impl Default for PauseMenuState {
             available_skins: Vec::new(),
             skin_edit_slot: 0,
             skin_preview_handles: HashMap::new(),
+            private_server: PrivateServerUiState::default(),
         }
     }
 }
@@ -88,7 +95,8 @@ pub fn render_pause_menu(
     settings: &mut EngineSettings,
     config: &mut MinetestConfig,
     gamemode: GameMode,
-    _tunnel: &PlayitTunnelManager,
+    tunnel: &PlayitTunnelManager,
+    relay_info: &PrivateServerSessionInfo,
     packs: &[ResourcePackInfo],
     chunks_loaded: usize,
 ) -> PauseAction {
@@ -187,17 +195,14 @@ pub fn render_pause_menu(
                     }
                     y += 52.0;
 
-                    let _ = place_btn_enabled(
-                        ui,
-                        theme,
-                        cx - w * 0.5,
-                        y,
-                        w,
-                        42.0,
-                        "WAN Multiplayer (Coming Soon)",
-                        false,
-                        false,
-                    );
+                    let ps_lbl = if relay_info.active {
+                        format!("Private Server [ALPHA]: CBX-{}", relay_info.room_code)
+                    } else {
+                        "Private Server [ALPHA]".into()
+                    };
+                    if place_btn(ui, theme, cx - w * 0.5, y, w, 42.0, &ps_lbl, relay_info.active) {
+                        state.page = PausePage::WanInvite;
+                    }
                     y += 54.0;
 
                     if place_btn(ui, theme, cx - w * 0.5, y, w, 44.0, "Save and Quit to Title", false) {
@@ -645,46 +650,33 @@ pub fn render_pause_menu(
                         p,
                         Pos2::new(cx, top),
                         Align2::CENTER_CENTER,
-                        "WAN Multiplayer (Coming Soon)",
+                        "Private Server [ALPHA]",
                         22.0,
-                        Color32::from_rgb(200, 200, 200),
-                    );
-                    let w = (screen.width() * 0.56).clamp(460.0, 600.0);
-                    let card = Rect::from_min_size(
-                        Pos2::new(cx - w * 0.5, top + 48.0),
-                        Vec2::new(w, 150.0),
-                    );
-                    p.rect_filled(card, 0.0, Color32::from_rgba_unmultiplied(0, 0, 0, 200));
-                    p.rect_stroke(
-                        card,
-                        0.0,
-                        Stroke::new(1.5, Color32::from_rgb(90, 90, 90)),
-                        egui::StrokeKind::Inside,
-                    );
-                    mc_shadow_text(
-                        p,
-                        Pos2::new(cx, card.top() + 36.0),
-                        Align2::CENTER_CENTER,
-                        "WAN Multiplayer (Coming Soon)",
-                        17.0,
                         Color32::from_rgb(255, 220, 120),
                     );
-                    mc_shadow_text(
-                        p,
-                        Pos2::new(cx, card.top() + 76.0),
-                        Align2::CENTER_CENTER,
-                        "Use Local Split-Screen to play together on one machine.",
-                        13.5,
-                        Color32::from_rgb(160, 240, 160),
+                    let w = (screen.width() * 0.64).clamp(480.0, 660.0);
+                    let panel_r = Rect::from_min_max(
+                        Pos2::new(cx - w * 0.5, top + 34.0),
+                        Pos2::new(cx + w * 0.5, (screen.bottom() - 78.0).max(top + 180.0)),
                     );
-                    mc_shadow_text(
-                        p,
-                        Pos2::new(cx, card.top() + 106.0),
-                        Align2::CENTER_CENTER,
-                        "WAN and dedicated server multiplayer are on the roadmap.",
-                        13.0,
-                        Color32::LIGHT_GRAY,
-                    );
+                    let ps_act = ui
+                        .allocate_new_ui(egui::UiBuilder::new().max_rect(panel_r), |ui| {
+                            paint_private_server_panel(
+                                ctx,
+                                ui,
+                                theme,
+                                settings,
+                                tunnel,
+                                relay_info,
+                                &mut state.private_server,
+                                w,
+                                false,
+                            )
+                        })
+                        .inner;
+                    if ps_act != PrivateServerAction::None {
+                        action = PauseAction::PrivateServer(ps_act);
+                    }
 
                     if place_btn(ui, theme, cx - 120.0, screen.bottom() - 62.0, 240.0, 42.0, "Done", true) {
                         state.page = PausePage::Main;

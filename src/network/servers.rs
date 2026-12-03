@@ -203,7 +203,6 @@ pub fn generate_server_icon_rgba16(seed_text: &str) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::{featured_servers, load_servers};
-    use std::path::PathBuf;
 
     #[test]
     fn featured_servers_returns_empty() {
@@ -212,7 +211,7 @@ mod tests {
 
     #[test]
     fn load_servers_missing_file_returns_empty() {
-        let missing = PathBuf::from("/tmp/cubex_nonexistent_servers_list_test.json");
+        let missing = std::env::temp_dir().join("cubex_nonexistent_servers_list_test.json");
         let _ = std::fs::remove_file(&missing);
         assert!(load_servers(&missing).is_empty());
     }

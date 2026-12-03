@@ -797,6 +797,9 @@ impl MobManager {
         {
             let wt = *ow_world.world_type.read();
             for p in &ow_players {
+                if p.pos.y >= 60.0 {
+                    continue;
+                }
                 let cpos = IVec3::new(
                     (p.pos.x.floor() as i32).div_euclid(16),
                     3,
@@ -1184,7 +1187,8 @@ impl MobManager {
                         let to_t = target.eye_pos - mob.eye_pos();
                         let dist = to_t.length();
                         mob.yaw = (-to_t.x).atan2(to_t.z);
-                        let los = Self::has_line_of_sight(world, reg, mob.eye_pos(), target.eye_pos);
+                        let los = (target.pos.y - mob.pos.y).abs() <= 10.0
+                            && Self::has_line_of_sight(world, reg, mob.eye_pos(), target.eye_pos);
                         if los && dist <= 18.0 && mob.attack_cooldown <= 0.0 {
                             mob.ai_state = MobAiState::Attack;
                             mob.laser_target_player = Some(target.slot);

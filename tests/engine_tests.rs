@@ -16,6 +16,7 @@ use cubex_rs::world::{Chunk, WorldStore};
 use glam::{IVec3, Mat4, Vec3};
 use parking_lot::RwLock;
 use std::collections::HashMap;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::sync::Arc;
 use std::time::Duration;
@@ -182,6 +183,7 @@ fn tokio_pinger_and_dedicated_protocol_handshake() {
     });
 }
 
+#[cfg(unix)]
 #[test]
 fn playit_tunnel_lifecycle_and_zero_orphans() {
     let dir = std::env::temp_dir().join("cubex_rs_playit_mock");
@@ -219,8 +221,13 @@ fn playit_tunnel_lifecycle_and_zero_orphans() {
     mgr.stop();
     assert!(!mgr.is_running());
     // Confirm child process no longer exists
-    let proc_dir = std::path::PathBuf::from(format!("/proc/{pid}"));
-    assert!(!proc_dir.exists(), "Orphan playit process left behind: {pid}");
+    #[cfg(target_os = "linux")]
+    {
+        let proc_dir = std::path::PathBuf::from(format!("/proc/{pid}"));
+        assert!(!proc_dir.exists(), "Orphan playit process left behind: {pid}");
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = pid;
 }
 
 #[test]

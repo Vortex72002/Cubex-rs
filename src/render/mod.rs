@@ -364,6 +364,21 @@ pub struct WgpuRenderer {
     pub start_time: Instant,
 }
 
+fn preferred_wgpu_backends() -> wgpu::Backends {
+    #[cfg(target_os = "macos")]
+    {
+        wgpu::Backends::METAL
+    }
+    #[cfg(target_os = "windows")]
+    {
+        wgpu::Backends::DX12 | wgpu::Backends::VULKAN
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        wgpu::Backends::VULKAN | wgpu::Backends::GL
+    }
+}
+
 impl WgpuRenderer {
     pub fn new_windowed(window: Arc<Window>, atlas: &TextureAtlas) -> anyhow::Result<Self> {
         let size = window.inner_size();
@@ -371,7 +386,7 @@ impl WgpuRenderer {
         let height = size.height.max(1);
 
         let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::VULKAN | wgpu::Backends::GL,
+            backends: preferred_wgpu_backends(),
             ..Default::default()
         });
 
@@ -427,7 +442,7 @@ impl WgpuRenderer {
 
     pub fn new_headless(width: u32, height: u32, atlas: &TextureAtlas) -> anyhow::Result<Self> {
         let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::VULKAN | wgpu::Backends::GL,
+            backends: preferred_wgpu_backends(),
             ..Default::default()
         });
 

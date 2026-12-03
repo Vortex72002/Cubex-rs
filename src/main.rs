@@ -23,6 +23,9 @@ use cubex_rs::network::protocol::{
     decode_chunk_data, run_dedicated_server, start_server_with_handle, LocalServerHandle,
     NetClientSession, NetPacket, RemotePlayerState,
 };
+use cubex_rs::network::relay::{
+    PrivateServerSessionInfo, RelayEvent, RelayRole, RelayRoomMeta, UdpRelayClient,
+};
 use cubex_rs::network::tunnel::PlayitTunnelManager;
 use cubex_rs::paths::EnginePaths;
 use cubex_rs::physics::raycast::held_item_is_empty_bucket;
@@ -59,6 +62,7 @@ use cubex_rs::ui::formspec::{
 use cubex_rs::ui::hud::{render_hud_full, render_hud_in_rect, HudTelemetry};
 use cubex_rs::ui::loading_screen::{render_loading_screen, LoadingScreenInfo};
 use cubex_rs::ui::pause_menu::{render_pause_menu, PauseAction, PauseMenuState, PausePage};
+use cubex_rs::ui::private_server::PrivateServerAction;
 use cubex_rs::ui::splash_screen::{render_splash_screen, SplashScreenInfo};
 use cubex_rs::ui::theme::{ItemIconCache, McTheme};
 use cubex_rs::ui::title_screen::{render_title_screen_with_atlas, TitleAction, TitleScreenState};
@@ -502,6 +506,11 @@ impl Kb2State {
     }
 }
 
+enum PendingRelayOutcome {
+    Hosted(anyhow::Result<UdpRelayClient>),
+    Joined(anyhow::Result<(UdpRelayClient, RelayRoomMeta)>),
+}
+
 struct CubexEngine {
     paths: EnginePaths,
     config: Arc<RwLock<MinetestConfig>>,
@@ -525,6 +534,9 @@ struct CubexEngine {
     net_session: Option<NetClientSession>,
     local_server: Option<LocalServerHandle>,
     local_server_rx: Option<tokio::sync::broadcast::Receiver<NetPacket>>,
+    relay_session: Option<UdpRelayClient>,
+    relay_pending: Arc<parking_lot::Mutex<Option<PendingRelayOutcome>>>,
+    relay_info: PrivateServerSessionInfo,
     host_spawn_shared: Arc<RwLock<[f32; 3]>>,
     lan_host_addr: Option<String>,
     remote_players: HashMap<String, RemoteLanPlayer>,
@@ -623,7 +635,8 @@ impl CubexEngine {
             &paths.playit_bin,
             paths.playit_config_dir.join("playit.toml"),
             paths.playit_config_dir.join("playit.log"),
-        );
+        )
+        .with_managed_install_path(&paths.playit_managed_bin);
 
         let tokio_rt = tokio::runtime::Runtime::new()?;
         let servers_file = paths.cubex_data_dir.join("servers.json");
@@ -673,6 +686,9 @@ impl CubexEngine {
             net_session: None,
             local_server: None,
             local_server_rx: None,
+            relay_session: None,
+            relay_pending: Arc::new(parking_lot::Mutex::new(None)),
+            relay_info: PrivateServerSessionInfo::default(),
             host_spawn_shared,
             lan_host_addr: None,
             remote_players: HashMap::new(),
@@ -1818,7 +1834,14 @@ impl CubexEngine {
     }
 
     fn save_active_world(&self) {
-        if !matches!(self.mode, AppMode::Splash | AppMode::Title) && self.net_session.is_none() {
+        let is_relay_client = self
+            .relay_session
+            .as_ref()
+            .is_some_and(|r| r.role == RelayRole::Client);
+        if !matches!(self.mode, AppMode::Splash | AppMode::Title)
+            && self.net_session.is_none()
+            && !is_relay_client
+        {
             let reg = self.registries.read();
             let ps1 = self.player_state.read();
             let peer_guards: Vec<_> = self
@@ -1856,6 +1879,14 @@ impl CubexEngine {
                 message: trimmed.to_string(),
             });
             return;
+        }
+        if !trimmed.starts_with('/') {
+            if let Some(ref relay) = self.relay_session {
+                let sender = self.settings.player_name.clone();
+                relay.send_chat(&sender, trimmed);
+                self.chat_messages.push(format!("<{sender}> {trimmed}"));
+                return;
+            }
         }
         if !trimmed.starts_with('/') {
             if let Some(ref srv) = self.local_server {
@@ -2179,6 +2210,7 @@ struct WindowedApp {
 impl Drop for WindowedApp {
     fn drop(&mut self) {
         self.shutdown_gpu_resources();
+        self.engine.relay_session = None;
         self.engine.stop_lan_server();
         self.engine.tunnel.stop();
     }
@@ -3486,6 +3518,7 @@ impl ApplicationHandler for WindowedApp {
                     });
                 }
                 self.engine.net_session = None;
+                self.engine.relay_session = None;
                 self.engine.stop_lan_server();
                 self.engine.tunnel.stop();
                 self.shutdown_gpu_resources();
@@ -3783,6 +3816,7 @@ impl ApplicationHandler for WindowedApp {
 
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
         self.engine.save_active_world();
+        self.engine.relay_session = None;
         self.engine.stop_lan_server();
         self.engine.tunnel.stop();
         self.shutdown_gpu_resources();
@@ -3822,10 +3856,20 @@ impl WindowedApp {
         self.engine.digger.reset();
         self.inv_cursor.clear();
         self.engine.pending_load = Some(WorldLoadPhase::Preparing {
-            info,
+            info: info.clone(),
             radius: 4,
             painted: false,
         });
+        if let Some(ref mut rs) = self.engine.relay_session {
+            if rs.role == RelayRole::Host {
+                rs.update_room_meta(RelayRoomMeta {
+                    seed: info.seed,
+                    world_type: info.world_type.as_str().to_string(),
+                    spawn_pos: Some(*self.engine.host_spawn_shared.read()),
+                    host_name: self.engine.settings.player_name.clone(),
+                });
+            }
+        }
         self.engine.mode = AppMode::Loading;
     }
 
@@ -5124,6 +5168,279 @@ impl WindowedApp {
         }
     }
 
+    fn sync_relay_info(&mut self) {
+        if let Some(ref client) = self.engine.relay_session {
+            self.engine.relay_info.active = true;
+            self.engine.relay_info.role = Some(client.role);
+            self.engine.relay_info.room_code = client.code.clone();
+            self.engine.relay_info.relay_addr = client.relay_addr.clone();
+            self.engine.relay_info.peer_count = client.peer_count;
+            self.engine.relay_info.connecting = false;
+            self.engine.relay_info.error_msg = None;
+            self.engine.relay_info.status_msg = format!(
+                "Connected to CBX-{} ({})",
+                client.code, client.relay_addr
+            );
+        } else if !self.engine.relay_info.connecting {
+            self.engine.relay_info.active = false;
+            self.engine.relay_info.role = None;
+            self.engine.relay_info.room_code.clear();
+            self.engine.relay_info.peer_count = 0;
+        }
+    }
+
+    fn handle_private_server_action(&mut self, ps_act: PrivateServerAction) {
+        match ps_act {
+            PrivateServerAction::None => {}
+            PrivateServerAction::ApplySettings => {
+                self.engine.apply_settings_to_lua_and_disk();
+            }
+            PrivateServerAction::InstallPlayitAgent => {
+                self.engine.tunnel.install_agent_async();
+            }
+            PrivateServerAction::StartTunnel => {
+                self.engine.settings.relay_enable_wan_tunnel = true;
+                self.engine.apply_settings_to_lua_and_disk();
+                let _ = self.engine.tunnel.start();
+            }
+            PrivateServerAction::StopTunnel => {
+                self.engine.settings.relay_enable_wan_tunnel = false;
+                self.engine.apply_settings_to_lua_and_disk();
+                self.engine.tunnel.stop();
+            }
+            PrivateServerAction::HostRoom {
+                relay_addr,
+                secret,
+                room_password,
+            } => {
+                self.engine.settings.relay_address = relay_addr.clone();
+                self.engine.settings.relay_secret = secret.clone();
+                self.engine.apply_settings_to_lua_and_disk();
+                self.engine.relay_session = None;
+
+                let (seed, world_type, spawn_pos) =
+                    if !matches!(self.engine.mode, AppMode::Splash | AppMode::Title) {
+                        (
+                            self.engine.world.seed,
+                            self.engine.world.world_type.read().as_str().to_string(),
+                            Some([
+                                self.engine.player.pos.x,
+                                self.engine.player.pos.y,
+                                self.engine.player.pos.z,
+                            ]),
+                        )
+                    } else if let Some(w) = self
+                        .engine
+                        .title_state
+                        .worlds
+                        .get(self.engine.title_state.selected_world)
+                    {
+                        (w.seed, w.world_type.as_str().to_string(), None)
+                    } else {
+                        (
+                            1337,
+                            self.engine.settings.world_gen_type.as_str().to_string(),
+                            None,
+                        )
+                    };
+
+                let meta = RelayRoomMeta {
+                    seed,
+                    world_type,
+                    spawn_pos,
+                    host_name: self.engine.settings.player_name.clone(),
+                };
+                let pname = self.engine.settings.player_name.clone();
+                let pending = self.engine.relay_pending.clone();
+                self.engine.relay_info.connecting = true;
+                self.engine.relay_info.error_msg = None;
+                self.engine.relay_info.status_msg =
+                    format!("Creating Private Room on {relay_addr}...");
+
+                std::thread::spawn(move || {
+                    let res = UdpRelayClient::create_room(
+                        &relay_addr,
+                        &secret,
+                        &room_password,
+                        &pname,
+                        meta,
+                    );
+                    *pending.lock() = Some(PendingRelayOutcome::Hosted(res));
+                });
+            }
+            PrivateServerAction::EnterHostedWorld => {
+                if self.renderer.is_some() {
+                    self.engine.pending_remote_spawn = None;
+                    if let Some(w) = self
+                        .engine
+                        .title_state
+                        .worlds
+                        .get(self.engine.title_state.selected_world)
+                        .cloned()
+                    {
+                        self.begin_world_load(w);
+                    } else {
+                        let wname = cubex_rs::world::next_default_world_name(
+                            &self.engine.paths.worlds_dir,
+                        );
+                        if let Ok(w) = cubex_rs::world::create_world_ex(
+                            &self.engine.paths.worlds_dir,
+                            &wname,
+                            "Survival",
+                            1337,
+                            self.engine.settings.world_gen_type,
+                            self.engine.settings.difficulty,
+                            self.engine.settings.gamerules.clone(),
+                        ) {
+                            self.engine
+                                .title_state
+                                .refresh_worlds(&self.engine.paths.worlds_dir);
+                            self.begin_world_load(w);
+                        }
+                    }
+                }
+            }
+            PrivateServerAction::StopRoom => {
+                self.engine.relay_session = None;
+                self.engine.remote_players.clear();
+                self.engine.relay_info = PrivateServerSessionInfo::default();
+            }
+            PrivateServerAction::JoinRoom {
+                relay_addr,
+                code,
+                room_password,
+            } => {
+                self.engine.relay_session = None;
+                let pname = self.engine.settings.player_name.clone();
+                let pending = self.engine.relay_pending.clone();
+                self.engine.relay_info.connecting = true;
+                self.engine.relay_info.error_msg = None;
+                self.engine.relay_info.status_msg =
+                    format!("Joining room CBX-{code} via {relay_addr}...");
+
+                std::thread::spawn(move || {
+                    let res = UdpRelayClient::join_room(&relay_addr, &code, &room_password, &pname);
+                    *pending.lock() = Some(PendingRelayOutcome::Joined(res));
+                });
+            }
+        }
+    }
+
+    fn poll_relay_session(&mut self) {
+        let outcome = self.engine.relay_pending.lock().take();
+        if let Some(res) = outcome {
+            match res {
+                PendingRelayOutcome::Hosted(Ok(client)) => {
+                    self.engine.relay_session = Some(client);
+                    self.sync_relay_info();
+                    self.engine.chat_messages.push(format!(
+                        "§aPrivate Room active: CBX-{} ({})",
+                        self.engine.relay_info.room_code, self.engine.relay_info.relay_addr
+                    ));
+                }
+                PendingRelayOutcome::Hosted(Err(e)) => {
+                    self.engine.relay_info.connecting = false;
+                    self.engine.relay_info.error_msg = Some(e.to_string());
+                    self.engine.relay_info.status_msg.clear();
+                }
+                PendingRelayOutcome::Joined(Ok((client, meta))) => {
+                    self.engine.stop_lan_server();
+                    self.engine.net_session = None;
+                    self.engine.remote_players.clear();
+                    self.engine.pending_remote_spawn = meta.spawn_pos.map(Vec3::from_array);
+                    let code = client.code.clone();
+                    let relay_addr = client.relay_addr.clone();
+                    self.engine.relay_session = Some(client);
+                    self.sync_relay_info();
+                    self.engine.chat_messages.push(format!(
+                        "§aConnected to Private Room CBX-{code} via {relay_addr}"
+                    ));
+                    if self.renderer.is_some() {
+                        let parsed_wt = match meta.world_type.trim().to_ascii_lowercase().as_str() {
+                            "flat" | "superflat" => WorldGenType::Superflat,
+                            "amplified" => WorldGenType::Amplified,
+                            "skyblock" | "singlenode" => WorldGenType::Skyblock,
+                            _ => WorldGenType::Default,
+                        };
+                        let info = WorldInfo {
+                            name: format!("Relay_{code}"),
+                            path: self.engine.paths.worlds_dir.join("Cubex_Remote_Cache"),
+                            gamemode: "Survival".into(),
+                            seed: meta.seed,
+                            world_type: parsed_wt,
+                            ..Default::default()
+                        };
+                        self.begin_world_load(info);
+                    }
+                }
+                PendingRelayOutcome::Joined(Err(e)) => {
+                    self.engine.relay_info.connecting = false;
+                    self.engine.relay_info.error_msg = Some(e.to_string());
+                    self.engine.relay_info.status_msg.clear();
+                }
+            }
+        }
+
+        let mut packets = Vec::new();
+        let mut closed_by_host = false;
+        let mut notify_peer_joined = false;
+        let mut peer_msgs = Vec::new();
+
+        if let Some(ref mut client) = self.engine.relay_session {
+            for ev in client.poll() {
+                match ev {
+                    RelayEvent::Packet(pkt) => packets.push(pkt),
+                    RelayEvent::PeerJoined { player_name, .. } => {
+                        notify_peer_joined = true;
+                        peer_msgs.push(format!("§aFriend '{player_name}' joined the Private Room."));
+                    }
+                    RelayEvent::PeerLeft { .. } => {
+                        peer_msgs.push("§eA friend left the Private Room.".into());
+                    }
+                    RelayEvent::RoomClosed => {
+                        closed_by_host = true;
+                    }
+                }
+            }
+            if notify_peer_joined
+                && client.role == RelayRole::Host
+                && !matches!(self.engine.mode, AppMode::Splash | AppMode::Title)
+            {
+                client.send_player_move(&RemotePlayerState {
+                    player_name: self.engine.settings.player_name.clone(),
+                    x: self.engine.player.pos.x,
+                    y: self.engine.player.pos.y,
+                    z: self.engine.player.pos.z,
+                    yaw: self.engine.player.yaw,
+                    pitch: self.engine.player.pitch,
+                    swinging: false,
+                    sneaking: self.engine.player.is_sneaking,
+                    sprinting: self.engine.player.is_sprinting,
+                    held_item: String::new(),
+                });
+            }
+        }
+
+        self.engine.chat_messages.extend(peer_msgs);
+        if closed_by_host {
+            self.engine.relay_session = None;
+            self.engine.remote_players.clear();
+            self.engine.relay_info = PrivateServerSessionInfo {
+                status_msg: "Private Room closed by host".into(),
+                ..Default::default()
+            };
+            self.engine
+                .chat_messages
+                .push("§cPrivate Room was closed by the host.".into());
+        } else {
+            self.sync_relay_info();
+        }
+
+        for pkt in packets {
+            self.apply_single_net_packet(pkt);
+        }
+    }
+
     fn apply_all_incoming_net_packets(&mut self, dt: f32) {
         for rp in self.engine.remote_players.values_mut() {
             rp.hurt_flash = (rp.hurt_flash - dt).max(0.0);
@@ -5151,6 +5468,7 @@ impl WindowedApp {
         for pkt in srv_pkts {
             self.apply_single_net_packet(pkt);
         }
+        self.poll_relay_session();
     }
 
     fn render_tick(&mut self, event_loop: &ActiveEventLoop) {
@@ -6192,6 +6510,7 @@ impl WindowedApp {
                     &self.engine.settings,
                     self.engine.net_session.as_ref(),
                     self.engine.local_server.as_ref(),
+                    self.engine.relay_session.as_ref(),
                     self.renderer.as_mut(),
                 );
                 if p1_targeted_entity {
@@ -6234,6 +6553,7 @@ impl WindowedApp {
                     &self.engine.settings,
                     self.engine.net_session.as_ref(),
                     self.engine.local_server.as_ref(),
+                    self.engine.relay_session.as_ref(),
                     self.renderer.as_mut(),
                 );
                 if let Some(chest_pos) = p1_opened_chest {
@@ -6318,6 +6638,7 @@ impl WindowedApp {
                         &self.engine.settings,
                         self.engine.net_session.as_ref(),
                         self.engine.local_server.as_ref(),
+                        self.engine.relay_session.as_ref(),
                         self.renderer.as_mut(),
                     );
                     if peer_hit_ent {
@@ -6343,6 +6664,7 @@ impl WindowedApp {
                         &self.engine.settings,
                         self.engine.net_session.as_ref(),
                         self.engine.local_server.as_ref(),
+                        self.engine.relay_session.as_ref(),
                         self.renderer.as_mut(),
                     );
                     if let Some(chest_pos) = peer_opened_chest {
@@ -6533,6 +6855,7 @@ impl WindowedApp {
                             &self.engine.settings,
                             self.engine.net_session.as_ref(),
                             self.engine.local_server.as_ref(),
+                            self.engine.relay_session.as_ref(),
                             self.renderer.as_mut(),
                         );
                         if hit_ent {
@@ -6558,6 +6881,7 @@ impl WindowedApp {
                             &self.engine.settings,
                             self.engine.net_session.as_ref(),
                             self.engine.local_server.as_ref(),
+                            self.engine.relay_session.as_ref(),
                             self.renderer.as_mut(),
                         );
                     }
@@ -6753,7 +7077,9 @@ impl WindowedApp {
             ];
 
             if self.engine.last_net_sync.elapsed() >= Duration::from_millis(50)
-                && (self.engine.net_session.is_some() || self.engine.local_server.is_some())
+                && (self.engine.net_session.is_some()
+                    || self.engine.local_server.is_some()
+                    || self.engine.relay_session.is_some())
             {
                 self.engine.last_net_sync = Instant::now();
                 let swinging = self
@@ -6773,6 +7099,9 @@ impl WindowedApp {
                     sprinting: self.engine.player.is_sprinting,
                     held_item: held_name.clone().unwrap_or_default(),
                 };
+                if let Some(ref relay) = self.engine.relay_session {
+                    relay.send_player_move(&host_state);
+                }
                 if let Some(ref session) = self.engine.net_session {
                     session.send(NetPacket::PlayerMove {
                         player_name: host_state.player_name.clone(),
@@ -7455,6 +7784,7 @@ impl WindowedApp {
                         &self.engine.packs,
                         &self.engine.tunnel,
                         &self.engine.tokio_rt,
+                        &self.engine.relay_info,
                         Some(&self.engine.atlas),
                         elapsed_sec,
                     );
@@ -7835,6 +8165,7 @@ impl WindowedApp {
                     &mut cfg_guard,
                     self.engine.player.gamemode,
                     &self.engine.tunnel,
+                    &self.engine.relay_info,
                     &self.engine.packs,
                     chunks_loaded,
                 );
@@ -8425,8 +8756,10 @@ impl WindowedApp {
                 let _ = self.engine.tunnel.start();
             }
             TitleAction::StopTunnel => self.engine.tunnel.stop(),
+            TitleAction::PrivateServer(ps) => self.handle_private_server_action(ps),
             TitleAction::QuitGame => {
                 self.engine.save_active_world();
+                self.engine.relay_session = None;
                 self.engine.stop_lan_server();
                 self.engine.tunnel.stop();
                 self.shutdown_gpu_resources();
@@ -8448,7 +8781,9 @@ impl WindowedApp {
                     });
                 }
                 self.engine.net_session = None;
+                self.engine.relay_session = None;
                 self.engine.stop_lan_server();
+                self.engine.tunnel.stop();
                 self.engine.remote_players.clear();
                 self.engine.pending_remote_spawn = None;
                 self.engine.pending_load = None;
@@ -8596,6 +8931,7 @@ impl WindowedApp {
                 let _ = self.engine.tunnel.start();
             }
             PauseAction::StopTunnel => self.engine.tunnel.stop(),
+            PauseAction::PrivateServer(ps) => self.handle_private_server_action(ps),
             PauseAction::None => {}
         }
 
@@ -9234,6 +9570,7 @@ fn run_playtest() -> anyhow::Result<()> {
                     &mut cfg_guard,
                     engine.player.gamemode,
                     &engine.tunnel,
+                    &engine.relay_info,
                     &engine.packs,
                     chunks_loaded,
                 );
@@ -9492,6 +9829,7 @@ fn run_bench_startup() -> anyhow::Result<()> {
             &engine.packs,
             &engine.tunnel,
             &engine.tokio_rt,
+            &engine.relay_info,
             Some(&engine.atlas),
             0.4,
         );
@@ -10728,6 +11066,7 @@ fn try_melee_entity_attack(
     settings: &EngineSettings,
     net_session: Option<&NetClientSession>,
     local_server: Option<&LocalServerHandle>,
+    _relay_session: Option<&UdpRelayClient>,
     mut renderer: Option<&mut WgpuRenderer>,
 ) -> bool {
     *attack_tflp = (*attack_tflp + dt).min(10.0);
@@ -10978,6 +11317,7 @@ fn run_player_block_actions(
     settings: &EngineSettings,
     net_session: Option<&NetClientSession>,
     local_server: Option<&LocalServerHandle>,
+    relay_session: Option<&UdpRelayClient>,
     mut renderer: Option<&mut WgpuRenderer>,
 ) -> Option<IVec3> {
     if player.is_dead {
@@ -11075,6 +11415,9 @@ fn run_player_block_actions(
             if let Some(srv) = local_server {
                 srv.record_host_block_edit(comp.pos, "air".into(), 15, 0);
             }
+            if let Some(relay) = relay_session {
+                relay.send_block_edit(comp.pos.x, comp.pos.y, comp.pos.z, "air", 15, 0);
+            }
         }
     }
 
@@ -11161,7 +11504,10 @@ fn run_player_block_actions(
                         });
                     }
                     if let Some(srv) = local_server {
-                        srv.record_host_block_edit(ppos, nname, np1, np2);
+                        srv.record_host_block_edit(ppos, nname.clone(), np1, np2);
+                    }
+                    if let Some(relay) = relay_session {
+                        relay.send_block_edit(ppos.x, ppos.y, ppos.z, &nname, np1, np2);
                     }
                 }
             }

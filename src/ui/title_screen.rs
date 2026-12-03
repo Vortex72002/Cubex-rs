@@ -3,12 +3,16 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use crate::config::EngineSettings;
+use crate::network::relay::PrivateServerSessionInfo;
 use crate::network::servers::{
     generate_server_icon_rgba16, load_servers, ping_server, scan_lan_servers, AsyncServerRefresh,
     ServerEntry,
 };
 use crate::network::tunnel::PlayitTunnelManager;
 use crate::textures::{is_carterpcs_skin, ResourcePackInfo, SkinInfo, TextureAtlas};
+use crate::ui::private_server::{
+    paint_private_server_panel, PrivateServerAction, PrivateServerUiState,
+};
 use crate::ui::theme::{
     mc_button, mc_button_styled, mc_button_with_sound, mc_shadow_text, mc_slider_f32,
     paint_dirt_screen_bg, paint_player_skin_card, ItemIconCache, McTheme,
@@ -47,6 +51,7 @@ pub enum TitleAction {
     ReloadPack(String),
     StartTunnel,
     StopTunnel,
+    PrivateServer(PrivateServerAction),
     QuitGame,
 }
 
@@ -80,6 +85,7 @@ pub struct TitleScreenState {
     pub available_skins: Vec<SkinInfo>,
     pub skin_edit_slot: usize,
     pub skin_preview_handles: HashMap<String, egui::TextureHandle>,
+    pub private_server: PrivateServerUiState,
 }
 
 impl TitleScreenState {
@@ -114,6 +120,7 @@ impl TitleScreenState {
             available_skins: Vec::new(),
             skin_edit_slot: 0,
             skin_preview_handles: HashMap::new(),
+            private_server: PrivateServerUiState::default(),
         }
     }
 
@@ -167,6 +174,7 @@ pub fn render_title_screen(
         packs,
         tunnel,
         tokio_rt,
+        &PrivateServerSessionInfo::default(),
         None,
         time_sec,
     )
@@ -181,8 +189,9 @@ pub fn render_title_screen_with_atlas(
     worlds_dir: &std::path::Path,
     _servers_file: &std::path::Path,
     packs: &[ResourcePackInfo],
-    _tunnel: &PlayitTunnelManager,
+    tunnel: &PlayitTunnelManager,
     _tokio_rt: &tokio::runtime::Runtime,
+    relay_info: &PrivateServerSessionInfo,
     atlas: Option<&TextureAtlas>,
     time_sec: f32,
 ) -> TitleAction {
@@ -298,17 +307,14 @@ pub fn render_title_screen_with_atlas(
                         state.page = TitlePage::Options;
                     }
                     y += 54.0;
-                    let _ = btn_en(
-                        ui,
-                        theme,
-                        cx - bw * 0.5,
-                        y,
-                        bw,
-                        46.0,
-                        "WAN Multiplayer (Coming Soon)",
-                        false,
-                        false,
-                    );
+                    let ps_lbl = if relay_info.active {
+                        format!("Private Server [ALPHA]: CBX-{}", relay_info.room_code)
+                    } else {
+                        "Private Server [ALPHA]".into()
+                    };
+                    if btn(ui, theme, cx - bw * 0.5, y, bw, 46.0, &ps_lbl, relay_info.active) {
+                        state.page = TitlePage::Multiplayer;
+                    }
                     y += 68.0;
 
                     let gap = 8.0;
@@ -624,55 +630,36 @@ pub fn render_title_screen_with_atlas(
                 TitlePage::Multiplayer | TitlePage::HostWan => {
                     mc_shadow_text(
                         p,
-                        Pos2::new(cx, 34.0),
+                        Pos2::new(cx, 32.0),
                         Align2::CENTER_CENTER,
-                        "WAN Multiplayer (Coming Soon)",
+                        "Private Server [ALPHA]",
                         22.0,
-                        Color32::from_rgb(200, 200, 200),
-                    );
-                    let w = (screen.width() * 0.56).clamp(460.0, 620.0);
-                    let card = Rect::from_center_size(
-                        Pos2::new(cx, screen.center().y - 30.0),
-                        Vec2::new(w, 160.0),
-                    );
-                    p.rect_filled(card, 0.0, Color32::from_rgba_unmultiplied(0, 0, 0, 195));
-                    p.rect_stroke(
-                        card,
-                        0.0,
-                        Stroke::new(1.5, Color32::from_rgb(90, 90, 90)),
-                        egui::StrokeKind::Inside,
-                    );
-                    mc_shadow_text(
-                        p,
-                        Pos2::new(cx, card.top() + 36.0),
-                        Align2::CENTER_CENTER,
-                        "WAN Multiplayer (Coming Soon)",
-                        17.0,
                         Color32::from_rgb(255, 220, 120),
                     );
-                    mc_shadow_text(
-                        p,
-                        Pos2::new(cx, card.top() + 76.0),
-                        Align2::CENTER_CENTER,
-                        "Local Split-Screen is ready now for up to 4 players.",
-                        13.5,
-                        Color32::from_rgb(160, 240, 160),
+                    let w = (screen.width() * 0.66).clamp(500.0, 680.0);
+                    let panel_r = Rect::from_min_max(
+                        Pos2::new(cx - w * 0.5, 62.0),
+                        Pos2::new(cx + w * 0.5, (screen.bottom() - 78.0).max(200.0)),
                     );
-                    mc_shadow_text(
-                        p,
-                        Pos2::new(cx, card.top() + 106.0),
-                        Align2::CENTER_CENTER,
-                        "WAN and dedicated server multiplayer are planned on the roadmap.",
-                        13.0,
-                        Color32::LIGHT_GRAY,
-                    );
-
-                    let by = card.bottom() + 24.0;
-                    if btn(ui, theme, cx - 230.0, by, 220.0, 42.0, "Open Local Split-Screen", true) {
-                        state.options_tab = TitleOptionsTab::Coop;
-                        state.page = TitlePage::Options;
+                    let ps_act = ui
+                        .allocate_new_ui(egui::UiBuilder::new().max_rect(panel_r), |ui| {
+                            paint_private_server_panel(
+                                ctx,
+                                ui,
+                                theme,
+                                settings,
+                                tunnel,
+                                relay_info,
+                                &mut state.private_server,
+                                w,
+                                true,
+                            )
+                        })
+                        .inner;
+                    if ps_act != PrivateServerAction::None {
+                        action = TitleAction::PrivateServer(ps_act);
                     }
-                    if btn(ui, theme, cx + 10.0, by, 220.0, 42.0, "Back to Title", false) {
+                    if btn(ui, theme, cx - 120.0, screen.bottom() - 62.0, 240.0, 42.0, "Back to Title", false) {
                         state.page = TitlePage::Home;
                     }
                 }

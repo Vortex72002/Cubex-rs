@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use crate::config::{EngineSettings, GraphicsPreset, MinetestConfig};
 use crate::network::relay::PrivateServerSessionInfo;
 use crate::network::tunnel::PlayitTunnelManager;
+use crate::optimus::{CpuAssistMode, CpuProfileId, FakeFrameMode, GpuProfileId};
 use crate::physics::GameMode;
 use crate::textures::{is_carterpcs_skin, ResourcePackInfo, SkinInfo};
 use crate::ui::private_server::{
@@ -359,6 +360,10 @@ pub fn render_pause_menu(
                             let wv_lbl = format!("Waving Water: {}", if settings.waving_water { "ON" } else { "OFF" });
                             if mc_button_styled(ui, theme, &wv_lbl, w - 4.0, 40.0, settings.waving_water).clicked() {
                                 settings.waving_water = !settings.waving_water;
+                                action = PauseAction::ApplySettings;
+                            }
+                            ui.add_space(10.0);
+                            if paint_optimus_controls(ui, theme, settings, w - 4.0) {
                                 action = PauseAction::ApplySettings;
                             }
                         });
@@ -1099,6 +1104,107 @@ pub fn paint_enhanced_graphics_controls(
                 settings.sync_graphics_preset_from_toggles();
                 changed = true;
             }
+        });
+    changed
+}
+
+/// Shared Optimus hardware-adaptive silicon layer, CPU-Assist, and Fake Frame controls.
+pub fn paint_optimus_controls(
+    ui: &mut egui::Ui,
+    theme: &McTheme,
+    settings: &mut EngineSettings,
+    total_w: f32,
+) -> bool {
+    let mut changed = false;
+    ui.label(
+        egui::RichText::new("Optimus Dynamic Silicon Engine")
+            .strong()
+            .size(14.0)
+            .color(Color32::from_rgb(130, 224, 255)),
+    );
+    ui.add_space(4.0);
+    egui::Frame::NONE
+        .fill(Color32::from_rgba_unmultiplied(12, 14, 18, 175))
+        .stroke(Stroke::new(1.0, Color32::from_rgb(76, 82, 92)))
+        .inner_margin(egui::Margin::symmetric(12, 8))
+        .show(ui, |ui| {
+            ui.set_min_width((total_w - 26.0).max(300.0));
+            ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
+            let half_w = ((total_w - 34.0) * 0.5).max(140.0);
+
+            ui.horizontal(|ui| {
+                let gpu_lbl = format!("Optimus GPU: {}", settings.optimus_gpu_profile.short_label());
+                let gpu_btn = mc_button_styled(
+                    ui,
+                    theme,
+                    &gpu_lbl,
+                    half_w,
+                    36.0,
+                    settings.optimus_gpu_profile != GpuProfileId::Auto,
+                )
+                .on_hover_text(format!(
+                    "Silicon GPU Layer: {} (click to cycle override)",
+                    settings.optimus_gpu_profile.label()
+                ));
+                if gpu_btn.clicked() {
+                    settings.optimus_gpu_profile = settings.optimus_gpu_profile.cycle();
+                    changed = true;
+                }
+
+                let cpu_lbl = format!("Optimus CPU: {}", settings.optimus_cpu_profile.short_label());
+                let cpu_btn = mc_button_styled(
+                    ui,
+                    theme,
+                    &cpu_lbl,
+                    half_w,
+                    36.0,
+                    settings.optimus_cpu_profile != CpuProfileId::Auto,
+                )
+                .on_hover_text(format!(
+                    "Silicon CPU Layer: {} (click to cycle override)",
+                    settings.optimus_cpu_profile.label()
+                ));
+                if cpu_btn.clicked() {
+                    settings.optimus_cpu_profile = settings.optimus_cpu_profile.cycle();
+                    changed = true;
+                }
+            });
+
+            ui.horizontal(|ui| {
+                let assist_lbl = format!("CPU-Assist: {}", settings.optimus_cpu_assist.label());
+                let assist_btn = mc_button_styled(
+                    ui,
+                    theme,
+                    &assist_lbl,
+                    half_w,
+                    36.0,
+                    settings.optimus_cpu_assist != CpuAssistMode::Off,
+                )
+                .on_hover_text(
+                    "Offloads chunk occlusion culling, baked lighting, and system RAM spillover when CPU outscores GPU.",
+                );
+                if assist_btn.clicked() {
+                    settings.optimus_cpu_assist = settings.optimus_cpu_assist.cycle();
+                    changed = true;
+                }
+
+                let ff_lbl = format!("Fake Frame: {}", settings.optimus_fake_frame.label());
+                let ff_btn = mc_button_styled(
+                    ui,
+                    theme,
+                    &ff_lbl,
+                    half_w,
+                    36.0,
+                    settings.optimus_fake_frame != FakeFrameMode::Off,
+                )
+                .on_hover_text(
+                    "WGSL depth-reprojection interpolation (t=0.5). Auto engages strictly in the 30-60 FPS band.",
+                );
+                if ff_btn.clicked() {
+                    settings.optimus_fake_frame = settings.optimus_fake_frame.cycle();
+                    changed = true;
+                }
+            });
         });
     changed
 }

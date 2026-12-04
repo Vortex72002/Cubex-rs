@@ -109,6 +109,21 @@ pub fn compute_nether_sky_palette() -> SkyPalette {
     }
 }
 
+/// Computes the End void cosmic sky/fog palette (deep violet-black zenith -> cosmic indigo horizon).
+pub fn compute_end_sky_palette() -> SkyPalette {
+    SkyPalette {
+        zenith: [0.012, 0.008, 0.026],
+        horizon: [0.048, 0.026, 0.088],
+        ground: [0.008, 0.005, 0.018],
+        sun_color: [0.72, 0.42, 0.96],
+        cloud_color: [0.16, 0.10, 0.28],
+        sun_dir: [0.22, 0.90, -0.35],
+        daylight: 0.0,
+        sunset: 0.0,
+        night: 1.0,
+    }
+}
+
 impl SkyUniform {
     pub fn from_camera(
         view_proj: Mat4,
@@ -117,7 +132,14 @@ impl SkyUniform {
         settings: &EngineSettings,
         bloom_active: bool,
     ) -> Self {
-        Self::from_camera_for_dimension(view_proj, time_of_day, elapsed_sec, settings, bloom_active, false)
+        Self::from_camera_for_dim(
+            view_proj,
+            time_of_day,
+            elapsed_sec,
+            settings,
+            bloom_active,
+            crate::world::DimensionId::Overworld,
+        )
     }
 
     pub fn from_camera_for_dimension(
@@ -128,10 +150,32 @@ impl SkyUniform {
         bloom_active: bool,
         is_nether: bool,
     ) -> Self {
-        let pal = if is_nether {
-            compute_nether_sky_palette()
-        } else {
-            compute_sky_palette(time_of_day)
+        Self::from_camera_for_dim(
+            view_proj,
+            time_of_day,
+            elapsed_sec,
+            settings,
+            bloom_active,
+            if is_nether {
+                crate::world::DimensionId::Nether
+            } else {
+                crate::world::DimensionId::Overworld
+            },
+        )
+    }
+
+    pub fn from_camera_for_dim(
+        view_proj: Mat4,
+        time_of_day: f32,
+        elapsed_sec: f32,
+        settings: &EngineSettings,
+        bloom_active: bool,
+        dim: crate::world::DimensionId,
+    ) -> Self {
+        let pal = match dim {
+            crate::world::DimensionId::Overworld => compute_sky_palette(time_of_day),
+            crate::world::DimensionId::Nether => compute_nether_sky_palette(),
+            crate::world::DimensionId::End => compute_end_sky_palette(),
         };
         let inv_vp = if view_proj.determinant().abs() > 1e-6 {
             view_proj.inverse()
@@ -140,8 +184,16 @@ impl SkyUniform {
         };
         let warm_flag = if settings.warm_sun_and_atmosphere { 1.0 } else { 0.0 };
         let bloom_flag = if bloom_active { 1.0 } else { 0.0 };
-        let octaves = if is_nether { 0.0 } else { settings.cloud_octaves() as f32 };
-        let dim_or_tod = if is_nether { -1.0 } else { time_of_day.max(0.0) };
+        let octaves = if dim == crate::world::DimensionId::Overworld {
+            settings.cloud_octaves() as f32
+        } else {
+            0.0
+        };
+        let dim_or_tod = match dim {
+            crate::world::DimensionId::Overworld => time_of_day.max(0.0),
+            crate::world::DimensionId::Nether => -1.0,
+            crate::world::DimensionId::End => -2.0,
+        };
 
         Self {
             inv_view_proj: inv_vp.to_cols_array_2d(),

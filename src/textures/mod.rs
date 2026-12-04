@@ -1,5 +1,6 @@
 use image::imageops::FilterType;
 use image::{Rgba, RgbaImage};
+#[cfg(not(target_arch = "wasm32"))]
 use rayon::prelude::*;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -61,43 +62,59 @@ pub fn list_available_skins(skins_dir: &Path, default_skin: &RgbaImage) -> Vec<S
         path: None,
         image: default_skin.clone(),
     }];
-    if !skins_dir.is_dir() {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = skins_dir;
+        if let Ok(img) = image::load_from_memory(include_bytes!("../../assets/skins/carterpcs.png")) {
+            out.push(SkinInfo {
+                id: "carterpcs.png".into(),
+                label: format_skin_label("carterpcs.png"),
+                path: None,
+                image: img.to_rgba8(),
+            });
+        }
         return out;
     }
-    let mut entries: Vec<(String, PathBuf)> = std::fs::read_dir(skins_dir)
-        .ok()
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|entry| {
-            let path = entry.path();
-            if !path.is_file() {
-                return None;
-            }
-            let ext = path.extension().and_then(|e| e.to_str())?;
-            if !ext.eq_ignore_ascii_case("png") {
-                return None;
-            }
-            let name = path.file_name()?.to_string_lossy().to_string();
-            Some((name, path))
-        })
-        .collect();
-    entries.sort_by(|a, b| a.0.to_ascii_lowercase().cmp(&b.0.to_ascii_lowercase()));
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if !skins_dir.is_dir() {
+            return out;
+        }
+        let mut entries: Vec<(String, PathBuf)> = std::fs::read_dir(skins_dir)
+            .ok()
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|entry| {
+                let path = entry.path();
+                if !path.is_file() {
+                    return None;
+                }
+                let ext = path.extension().and_then(|e| e.to_str())?;
+                if !ext.eq_ignore_ascii_case("png") {
+                    return None;
+                }
+                let name = path.file_name()?.to_string_lossy().to_string();
+                Some((name, path))
+            })
+            .collect();
+        entries.sort_by(|a, b| a.0.to_ascii_lowercase().cmp(&b.0.to_ascii_lowercase()));
 
-    for (name, path) in entries {
-        if let Ok(img) = image::open(&path) {
-            let rgba = img.to_rgba8();
-            if rgba.width() >= 32 && rgba.height() >= 16 {
-                out.push(SkinInfo {
-                    id: name.clone(),
-                    label: format_skin_label(&name),
-                    path: Some(path),
-                    image: rgba,
-                });
+        for (name, path) in entries {
+            if let Ok(img) = image::open(&path) {
+                let rgba = img.to_rgba8();
+                if rgba.width() >= 32 && rgba.height() >= 16 {
+                    out.push(SkinInfo {
+                        id: name.clone(),
+                        label: format_skin_label(&name),
+                        path: Some(path),
+                        image: rgba,
+                    });
+                }
             }
         }
+        out
     }
-    out
 }
 
 pub fn resolve_skin_rgba(skins: &[SkinInfo], skin_id: &str, fallback: &RgbaImage) -> RgbaImage {
@@ -359,8 +376,17 @@ impl PreloadedTextures {
         }
 
         // Parallel preload all discovered image files so &self lookups (get_rgba, get_item_rgba) work instantly
+        #[cfg(not(target_arch = "wasm32"))]
         let raw_entries: Vec<(String, RgbaImage)> = files
             .par_iter()
+            .filter_map(|(name, path)| {
+                let img = image::open(path).ok()?.to_rgba8();
+                Some((name.clone(), img))
+            })
+            .collect();
+        #[cfg(target_arch = "wasm32")]
+        let raw_entries: Vec<(String, RgbaImage)> = files
+            .iter()
             .filter_map(|(name, path)| {
                 let img = image::open(path).ok()?.to_rgba8();
                 Some((name.clone(), img))
@@ -375,8 +401,22 @@ impl PreloadedTextures {
             .or_insert_with(synthesize_nether_portal_tile);
 
         // Parallel load .obj meshes for DrawType::Mesh nodes
+        #[cfg(not(target_arch = "wasm32"))]
         let obj_entries: Vec<(String, ObjMesh)> = model_files
             .par_iter()
+            .filter_map(|(name, path)| {
+                let text = std::fs::read_to_string(path).ok()?;
+                let mesh = parse_obj_mesh(&text);
+                if mesh.triangles.is_empty() {
+                    None
+                } else {
+                    Some((name.clone(), mesh))
+                }
+            })
+            .collect();
+        #[cfg(target_arch = "wasm32")]
+        let obj_entries: Vec<(String, ObjMesh)> = model_files
+            .iter()
             .filter_map(|(name, path)| {
                 let text = std::fs::read_to_string(path).ok()?;
                 let mesh = parse_obj_mesh(&text);
@@ -443,9 +483,12 @@ impl TextureAtlas {
     }
 
     pub fn from_preloaded(
-        preloaded: PreloadedTextures,
+        mut preloaded: PreloadedTextures,
         registries: &EngineRegistries,
     ) -> Self {
+        for (name, img) in crate::world::build_progression_textures() {
+            preloaded.raw_cache.entry(name).or_insert(img);
+        }
         // Layer 0: crisp neutral fallback tile
         let fallback = Self::make_fallback_tile();
         let mut atlas = Self {
@@ -1072,9 +1115,16 @@ impl TextureAtlas {
     pub fn pack_mipmapped_rgba_bytes(&self) -> (u32, u32, u32, u32, Vec<Vec<u8>>) {
         let count = self.layers.len() as u32;
         let mip_count = mip_level_count_for(TILE_SIZE, TILE_SIZE);
+        #[cfg(not(target_arch = "wasm32"))]
         let chains: Vec<Vec<RgbaImage>> = self
             .layers
             .par_iter()
+            .map(generate_box_mip_chain)
+            .collect();
+        #[cfg(target_arch = "wasm32")]
+        let chains: Vec<Vec<RgbaImage>> = self
+            .layers
+            .iter()
             .map(generate_box_mip_chain)
             .collect();
         let mut per_mip = Vec::with_capacity(mip_count as usize);

@@ -23,7 +23,7 @@ const TREE_SEARCH_RADIUS: i32 = 10;
 /// - `Superflat` / `Skyblock`: `-1..=2` (`Y = -16..=47`, preserving `Y = 0` / `Y = 12`)
 pub fn chunk_y_range_for(world_type: WorldGenType) -> RangeInclusive<i32> {
     match world_type {
-        WorldGenType::Default | WorldGenType::Amplified => 0..=8,
+        WorldGenType::Default | WorldGenType::Amplified | WorldGenType::Progression3D => 0..=8,
         WorldGenType::Superflat | WorldGenType::Skyblock => -1..=2,
     }
 }
@@ -34,6 +34,11 @@ pub struct MapgenPalette {
     pub bedrock: u16,
     pub stone: u16,
     pub deepslate: u16,
+    pub ancient_slate: u16,
+    pub copper_ore: u16,
+    pub rift_quartz_ore: u16,
+    pub amber_ore: u16,
+    pub ash_portal_frame: u16,
     pub dirt: u16,
     pub grass: u16,
     pub dirt_with_grass_snow: u16,
@@ -230,10 +235,17 @@ impl MapgenPalette {
             }
         }
 
+        let deepslate = resolve_first(&["mcl_deepslate:deepslate", "mcl_core:stone"]);
+        let ancient_slate = resolve_first(&["cubex:ancient_slate", "mcl_deepslate:deepslate", "mcl_core:stone"]);
         Self {
             bedrock: resolve_first(&["mcl_core:bedrock", "mcl_core:stone"]),
             stone,
-            deepslate: resolve_first(&["mcl_deepslate:deepslate", "mcl_core:stone"]),
+            deepslate,
+            ancient_slate,
+            copper_ore: resolve_first(&["cubex:copper_ore", "mcl_core:stone_with_iron", "mcl_core:stone"]),
+            rift_quartz_ore: resolve_first(&["cubex:rift_quartz_ore", "mcl_core:stone_with_diamond", "mcl_core:stone"]),
+            amber_ore: resolve_first(&["cubex:amber_ore", "mcl_core:stone_with_gold", "mcl_core:stone"]),
+            ash_portal_frame: resolve_first(&["cubex:ash_portal_frame", "mcl_core:obsidian", "mcl_core:stone"]),
             dirt,
             grass,
             dirt_with_grass_snow,
@@ -339,7 +351,7 @@ pub fn terrain_height_for(wx: i32, wz: i32, seed: u64, world_type: WorldGenType)
     match world_type {
         WorldGenType::Superflat => 0,
         WorldGenType::Skyblock => 12,
-        WorldGenType::Amplified | WorldGenType::Default => {
+        WorldGenType::Amplified | WorldGenType::Default | WorldGenType::Progression3D => {
             let prof = blended_biome_profile(wx, wz, seed);
             let cont = ((fbm_2d(wx as f32 * 0.0045, wz as f32 * 0.0045, seed, 4) - 0.5) * 2.0)
                 .clamp(-1.0, 1.0);
@@ -370,7 +382,7 @@ pub fn find_spawn_pos(seed: u64, world_type: WorldGenType) -> IVec3 {
     match world_type {
         WorldGenType::Superflat => IVec3::new(0, 1, 0),
         WorldGenType::Skyblock => IVec3::new(0, 13, 0),
-        WorldGenType::Default | WorldGenType::Amplified => {
+        WorldGenType::Default | WorldGenType::Amplified | WorldGenType::Progression3D => {
             let h0 = terrain_height_for(0, 0, seed, world_type);
             if h0 > SEA_LEVEL + 1 {
                 return IVec3::new(0, h0 + 1, 0);
@@ -808,8 +820,10 @@ pub fn generate_chunk_for_world(
             chunk.modified = false;
             return chunk;
         }
-        WorldGenType::Default | WorldGenType::Amplified => {}
+        WorldGenType::Default | WorldGenType::Amplified | WorldGenType::Progression3D => {}
     }
+
+    let is_prog = world_type == WorldGenType::Progression3D;
 
     let snow_line = if world_type == WorldGenType::Amplified {
         90
@@ -909,7 +923,13 @@ pub fn generate_chunk_for_world(
                     }
                 } else {
                     let r = hash3d(wx, wy, wz, seed) % 1000;
-                    if wy < 28 && r < 4 {
+                    if is_prog && wy < 16 && r < 10 {
+                        palette.rift_quartz_ore
+                    } else if is_prog && wy < 24 && r < 20 {
+                        palette.amber_ore
+                    } else if is_prog && wy < 46 && r < 34 {
+                        palette.copper_ore
+                    } else if wy < 28 && r < 4 {
                         palette.diamond_ore
                     } else if wy < 38 && r < 10 {
                         palette.gold_ore
@@ -930,7 +950,11 @@ pub fn generate_chunk_for_world(
                     {
                         palette.gravel
                     } else if wy < 26 {
-                        palette.deepslate
+                        if is_prog && wy < 18 {
+                            palette.ancient_slate
+                        } else {
+                            palette.deepslate
+                        }
                     } else {
                         palette.stone
                     }
@@ -1095,6 +1119,45 @@ pub fn generate_chunk_for_world(
 
     stamp_surface_lava_pools_into_chunk(&mut chunk, seed, world_type, palette);
     stamp_overworld_structures_into_chunk(&mut chunk, seed, world_type, &palette.structures);
+
+    if is_prog {
+        // Ruined Ash-Forge Portal Gate near (24, surface_y, 24)
+        let gx0 = 24;
+        let gz0 = 24;
+        let shrine_y = terrain_height_for(gx0, gz0, seed, world_type).max(SEA_LEVEL + 1);
+        for lz in 0..CHUNK_SIZE {
+            let wz = base_z + lz as i32;
+            if (gz0 - 1..=gz0 + 1).contains(&wz) {
+                for lx in 0..CHUNK_SIZE {
+                    let wx = base_x + lx as i32;
+                    if (gx0 - 3..=gx0 + 3).contains(&wx) {
+                        for ly in 0..CHUNK_SIZE {
+                            let wy = base_y + ly as i32;
+                            if wy == shrine_y && wz == gz0 && (gx0 - 2..=gx0 + 2).contains(&wx) {
+                                chunk.nodes[crate::world::local_index(lx, ly, lz)] =
+                                    palette.ash_portal_frame;
+                            } else if wz == gz0
+                                && (shrine_y + 1..=shrine_y + 5).contains(&wy)
+                                && (gx0 - 2..=gx0 + 2).contains(&wx)
+                            {
+                                let dx = (wx - gx0).abs();
+                                let dy = wy - shrine_y;
+                                let is_frame = dy == 1
+                                    || (dy == 5 && !(wx == gx0 + 2))
+                                    || dx == 2;
+                                let idx = crate::world::local_index(lx, ly, lz);
+                                chunk.nodes[idx] = if is_frame {
+                                    palette.ash_portal_frame
+                                } else {
+                                    CONTENT_AIR
+                                };
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     let top_has_air = (0..CHUNK_SIZE)
         .any(|z| (0..CHUNK_SIZE).any(|x| chunk.nodes[crate::world::local_index(x, 15, z)] == CONTENT_AIR));

@@ -404,6 +404,7 @@ async fn handle_ws_session(
             sneaking: ps.sneaking,
             sprinting: ps.sprinting,
             held_item: ps.held_item,
+            dimension: ps.dimension,
         };
         if let Ok(js) = serde_json::to_string(&pkt) {
             let _ = direct_tx.send(js);
@@ -516,6 +517,7 @@ async fn handle_ws_session(
                                     sneaking: false,
                                     sprinting: false,
                                     held_item: String::new(),
+                                    dimension: crate::world::dimension::DimensionId::Overworld,
                                 }
                             });
                         }
@@ -530,6 +532,7 @@ async fn handle_ws_session(
                             sneaking,
                             sprinting,
                             held_item,
+                            dimension,
                         } => {
                             client_name.get_or_insert_with(|| player_name.clone());
                             remote_players.write().insert(
@@ -545,6 +548,7 @@ async fn handle_ws_session(
                                     sneaking: *sneaking,
                                     sprinting: *sprinting,
                                     held_item: held_item.clone(),
+                                    dimension: *dimension,
                                 },
                             );
                         }
@@ -555,6 +559,7 @@ async fn handle_ws_session(
                             node_name,
                             param1,
                             param2,
+                            ..
                         } => {
                             let wpos = IVec3::new(*x, *y, *z);
                             let id = if node_name == "air" {
@@ -985,6 +990,7 @@ mod tests {
             sneaking: false,
             sprinting: false,
             held_item: String::new(),
+            dimension: crate::world::dimension::DimensionId::Overworld,
         })
         .unwrap();
         let mask = [0x12u8, 0x34, 0x56, 0x78];

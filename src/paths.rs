@@ -50,6 +50,7 @@ pub fn resolve_assets_dir_from(
 }
 
 impl EnginePaths {
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn resolve() -> Self {
         let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
         let minetest_dir = home.join(".minetest");
@@ -126,12 +127,45 @@ impl EnginePaths {
         }
     }
 
+    #[cfg(target_arch = "wasm32")]
+    pub fn resolve() -> Self {
+        let minetest_dir = PathBuf::from("/cubex");
+        let cubex_data_dir = minetest_dir.join("cubex_data");
+        Self {
+            project_root: PathBuf::from("/"),
+            assets_dir: PathBuf::from("/assets"),
+            builtin_dir: minetest_dir.join("builtin"),
+            game_dir: minetest_dir.join("games").join("mineclonia"),
+            minetest_dir: minetest_dir.clone(),
+            textures_dir: minetest_dir.join("textures"),
+            skins_dir: PathBuf::from("/assets/skins"),
+            worlds_dir: minetest_dir.join("worlds"),
+            conf_file: minetest_dir.join("minetest.conf"),
+            lua_override_dir: minetest_dir.join("lua_overrides"),
+            playit_bin: cubex_data_dir.join("bin").join("playit"),
+            playit_managed_bin: cubex_data_dir.join("bin").join("playit"),
+            playit_config_dir: minetest_dir.join("playit_gg"),
+            settings_toml_file: cubex_data_dir.join("settings.toml"),
+            cubex_data_dir,
+        }
+    }
+
     pub fn ensure_dirs(&self) {
-        let _ = std::fs::create_dir_all(&self.worlds_dir);
-        let _ = std::fs::create_dir_all(&self.textures_dir);
-        let _ = std::fs::create_dir_all(&self.skins_dir);
-        let _ = std::fs::create_dir_all(&self.cubex_data_dir);
-        let _ = std::fs::create_dir_all(&self.playit_config_dir);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let _ = std::fs::create_dir_all(&self.worlds_dir);
+            let _ = std::fs::create_dir_all(&self.textures_dir);
+            let _ = std::fs::create_dir_all(&self.skins_dir);
+            let _ = std::fs::create_dir_all(&self.cubex_data_dir);
+            let _ = std::fs::create_dir_all(&self.playit_config_dir);
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = crate::web_storage::mkdir_all(&self.worlds_dir);
+            let _ = crate::web_storage::mkdir_all(&self.textures_dir);
+            let _ = crate::web_storage::mkdir_all(&self.skins_dir);
+            let _ = crate::web_storage::mkdir_all(&self.cubex_data_dir);
+        }
     }
 }
 

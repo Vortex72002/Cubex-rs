@@ -149,7 +149,11 @@ pub fn paint_private_server_panel(
                             .add(
                                 egui::TextEdit::singleline(&mut settings.relay_address)
                                     .desired_width(inner_w - 28.0)
-                                    .hint_text("192.168.0.146:30000"),
+                                    .hint_text(if cfg!(target_arch = "wasm32") {
+                                        "ws://192.168.0.146:8080"
+                                    } else {
+                                        "192.168.0.146:30000"
+                                    }),
                             )
                             .changed()
                         {
@@ -195,9 +199,33 @@ pub fn paint_private_server_panel(
 
                 ui.add_space(10.0);
 
-                // Built-in playit.gg Tunnel Agent Box
-                let has_bin = tunnel.has_binary();
+                // Built-in playit.gg Tunnel Agent Box (desktop) / WebSocket Relay info (wasm32)
                 let st = tunnel.status.lock().clone();
+                #[cfg(target_arch = "wasm32")]
+                egui::Frame::NONE
+                    .fill(Color32::from_rgba_unmultiplied(10, 14, 20, 195))
+                    .stroke(Stroke::new(1.0, Color32::from_rgb(75, 95, 115)))
+                    .inner_margin(egui::Margin::same(12))
+                    .show(ui, |ui| {
+                        ui.label(
+                            RichText::new("Browser WebSocket Relay Bridge")
+                                .size(14.0)
+                                .strong()
+                                .color(Color32::from_rgb(120, 210, 255)),
+                        );
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new(
+                                "WebAssembly clients connect to the iPad Air 2 WebSocket bridge (ws://192.168.0.146:8080 on HTTP LAN, or wss://<domain> over HTTPS) and share the same rooms as desktop UDP players.",
+                            )
+                            .size(11.5)
+                            .color(Color32::from_rgb(205, 215, 225)),
+                        );
+                    });
+
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                let has_bin = tunnel.has_binary();
                 egui::Frame::NONE
                     .fill(Color32::from_rgba_unmultiplied(10, 14, 20, 195))
                     .stroke(Stroke::new(1.0, Color32::from_rgb(75, 95, 115)))
@@ -348,6 +376,7 @@ pub fn paint_private_server_panel(
                             .color(Color32::GRAY),
                         );
                     });
+                }
 
                 ui.add_space(10.0);
 
@@ -448,7 +477,11 @@ pub fn paint_private_server_panel(
                         ui.add(
                             egui::TextEdit::singleline(&mut state.join_invite_input)
                                 .desired_width(inner_w - 28.0)
-                                .hint_text("192.168.0.146:30000#CBX-A1B2C3"),
+                                .hint_text(if cfg!(target_arch = "wasm32") {
+                                    "ws://192.168.0.146:8080#CBX-A1B2C3"
+                                } else {
+                                    "192.168.0.146:30000#CBX-A1B2C3"
+                                }),
                         );
 
                         if !state.join_invite_input.trim().is_empty() {
@@ -483,7 +516,11 @@ pub fn paint_private_server_panel(
                             ui.add(
                                 egui::TextEdit::singleline(&mut state.manual_relay_addr)
                                     .desired_width(half_w)
-                                    .hint_text("192.168.0.146:30000"),
+                                    .hint_text(if cfg!(target_arch = "wasm32") {
+                                        "ws://192.168.0.146:8080"
+                                    } else {
+                                        "192.168.0.146:30000"
+                                    }),
                             );
                             ui.add(
                                 egui::TextEdit::singleline(&mut state.manual_room_code)

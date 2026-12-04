@@ -416,7 +416,10 @@ pub fn structure_in_cell(
             })
         }
         StructureKind::OceanMonument => {
-            if !matches!(world_type, WorldGenType::Default | WorldGenType::Amplified) {
+            if !matches!(
+                world_type,
+                WorldGenType::Default | WorldGenType::Amplified | WorldGenType::Progression3D
+            ) {
                 return None;
             }
             let h = region_hash(rx, rz, seed, 0x0C3A_4107);
@@ -451,7 +454,10 @@ pub fn structure_in_cell(
             })
         }
         StructureKind::DesertTemple => {
-            if !matches!(world_type, WorldGenType::Default | WorldGenType::Amplified) {
+            if !matches!(
+                world_type,
+                WorldGenType::Default | WorldGenType::Amplified | WorldGenType::Progression3D
+            ) {
                 return None;
             }
             let h = region_hash(rx, rz, seed, 0xDE5E_771E);
@@ -688,7 +694,10 @@ pub fn stamp_overworld_structures_into_chunk(
     world_type: WorldGenType,
     pal: &StructurePalette,
 ) {
-    if !matches!(world_type, WorldGenType::Default | WorldGenType::Amplified) {
+    if !matches!(
+        world_type,
+        WorldGenType::Default | WorldGenType::Amplified | WorldGenType::Progression3D
+    ) {
         return;
     }
     let anchors =

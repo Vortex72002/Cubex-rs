@@ -1,5 +1,6 @@
 use bytemuck::{Pod, Zeroable};
 use glam::IVec3;
+#[cfg(not(target_arch = "wasm32"))]
 use rayon::prelude::*;
 use std::collections::HashMap;
 
@@ -85,6 +86,7 @@ pub struct ChunkMeshData {
     pub opaque_indices: Vec<u32>,
     pub trans_verts: Vec<VoxelVertex>,
     pub trans_indices: Vec<u32>,
+    pub opaque_full_chunk: bool,
 }
 
 #[derive(Copy, Clone, PartialEq, Eq)]
@@ -564,10 +566,20 @@ pub fn mesh_chunks_parallel(
     face_layers: &HashMap<u16, [u16; 6]>,
     smooth_lighting: bool,
 ) -> Vec<ChunkMeshData> {
-    snapshots
-        .into_par_iter()
-        .map(|snap| mesh_chunk_greedy(&snap, registries, face_layers, smooth_lighting))
-        .collect()
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        snapshots
+            .into_par_iter()
+            .map(|snap| mesh_chunk_greedy(&snap, registries, face_layers, smooth_lighting))
+            .collect()
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        snapshots
+            .into_iter()
+            .map(|snap| mesh_chunk_greedy(&snap, registries, face_layers, smooth_lighting))
+            .collect()
+    }
 }
 
 /// Parallel meshing with full `TextureAtlas` context (overlays, palettes, `.obj` meshes).
@@ -577,10 +589,20 @@ pub fn mesh_chunks_parallel_with_atlas(
     atlas: &TextureAtlas,
     smooth_lighting: bool,
 ) -> Vec<ChunkMeshData> {
-    snapshots
-        .into_par_iter()
-        .map(|snap| mesh_chunk_with_atlas(&snap, registries, atlas, smooth_lighting))
-        .collect()
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        snapshots
+            .into_par_iter()
+            .map(|snap| mesh_chunk_with_atlas(&snap, registries, atlas, smooth_lighting))
+            .collect()
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        snapshots
+            .into_iter()
+            .map(|snap| mesh_chunk_with_atlas(&snap, registries, atlas, smooth_lighting))
+            .collect()
+    }
 }
 
 pub fn mesh_chunk_with_atlas(
@@ -634,6 +656,7 @@ fn mesh_chunk_impl(
     let ox = (snap.pos.x * 16) as f32;
     let oy = (snap.pos.y * 16) as f32;
     let oz = (snap.pos.z * 16) as f32;
+    let mut opaque_full_chunk = true;
 
     // ---------------------------------------------------------------------
     // Pass 1: Greedy Meshing for unrotated, non-overlay opaque Normal cubes
@@ -657,6 +680,9 @@ fn mesh_chunk_impl(
 
                     let (id, _, p2) = snap.get(p[0], p[1], p[2]);
                     if !is_opaque_occluder(id, registries) {
+                        if face_dir == 0 {
+                            opaque_full_chunk = false;
+                        }
                         continue;
                     }
                     let nx = p[0] + n_dir[0];
@@ -1309,6 +1335,7 @@ fn mesh_chunk_impl(
         opaque_indices,
         trans_verts,
         trans_indices,
+        opaque_full_chunk,
     }
 }
 

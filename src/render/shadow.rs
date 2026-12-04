@@ -26,6 +26,7 @@ impl Default for ShadowUniform {
 }
 
 pub struct ShadowMapRenderer {
+    pub map_size: u32,
     pub uniform_buffer: wgpu::Buffer,
     pub pass_bind_group: wgpu::BindGroup,
     pub sample_bgl: wgpu::BindGroupLayout,
@@ -37,12 +38,15 @@ pub struct ShadowMapRenderer {
 }
 
 impl ShadowMapRenderer {
-    pub fn new(device: &wgpu::Device) -> Self {
+    fn create_depth_resources(
+        device: &wgpu::Device,
+        size: u32,
+    ) -> (wgpu::Texture, wgpu::TextureView) {
         let depth_tex = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("SunShadowDepth2048"),
+            label: Some("SunShadowDepth"),
             size: wgpu::Extent3d {
-                width: SHADOW_MAP_SIZE,
-                height: SHADOW_MAP_SIZE,
+                width: size,
+                height: size,
                 depth_or_array_layers: 1,
             },
             mip_level_count: 1,
@@ -53,6 +57,12 @@ impl ShadowMapRenderer {
             view_formats: &[],
         });
         let depth_view = depth_tex.create_view(&wgpu::TextureViewDescriptor::default());
+        (depth_tex, depth_view)
+    }
+
+    pub fn new(device: &wgpu::Device) -> Self {
+        let initial_size = SHADOW_MAP_SIZE.min(device.limits().max_texture_dimension_2d);
+        let (depth_tex, depth_view) = Self::create_depth_resources(device, initial_size);
 
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("SunShadowCmpSampler"),
@@ -66,7 +76,8 @@ impl ShadowMapRenderer {
             ..Default::default()
         });
 
-        let init_u = ShadowUniform::default();
+        let mut init_u = ShadowUniform::default();
+        init_u.params[3] = 1.0 / initial_size as f32;
         let uniform_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("SunShadowUniformBuffer"),
             contents: bytemuck::bytes_of(&init_u),
@@ -191,6 +202,7 @@ impl ShadowMapRenderer {
         });
 
         Self {
+            map_size: initial_size,
             uniform_buffer,
             pass_bind_group,
             sample_bgl,
@@ -202,8 +214,41 @@ impl ShadowMapRenderer {
         }
     }
 
+    pub fn resize(&mut self, device: &wgpu::Device, new_size: u32) {
+        let clamped = new_size.clamp(512, 4096.min(device.limits().max_texture_dimension_2d));
+        if clamped == self.map_size {
+            return;
+        }
+        let (depth_tex, depth_view) = Self::create_depth_resources(device, clamped);
+        self.sample_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("ShadowSampleBG"),
+            layout: &self.sample_bgl,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: self.uniform_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&depth_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(&self._sampler),
+                },
+            ],
+        });
+        self.depth_view = depth_view;
+        self._depth_tex = depth_tex;
+        self.map_size = clamped;
+    }
+
     /// Texel-snapped directional sun orthographic view-projection matrix centered around `focus_pos`.
     pub fn compute_light_view_proj(focus_pos: Vec3, sun_dir: Vec3) -> Mat4 {
+        Self::compute_light_view_proj_sized(focus_pos, sun_dir, SHADOW_MAP_SIZE)
+    }
+
+    pub fn compute_light_view_proj_sized(focus_pos: Vec3, sun_dir: Vec3, map_size: u32) -> Mat4 {
         let mut ldir = sun_dir.normalize_or_zero();
         if ldir.length_squared() < 1e-4 || ldir.y < 0.05 {
             ldir = Vec3::new(0.45, 0.82, 0.35).normalize();
@@ -213,15 +258,16 @@ impl ShadowMapRenderer {
         let center_view = Mat4::look_to_rh(focus_pos + ldir * light_dist, -ldir, up);
 
         // Snap focus to shadow-map texel grid to prevent edge shimmer while walking.
-        let world_units_per_texel = (SHADOW_HALF_EXTENT * 2.0) / SHADOW_MAP_SIZE as f32;
+        let world_units_per_texel = (SHADOW_HALF_EXTENT * 2.0) / map_size.max(512) as f32;
         let origin_ls = center_view.transform_point3(focus_pos);
         let snap_x = (origin_ls.x / world_units_per_texel).round() * world_units_per_texel;
         let snap_y = (origin_ls.y / world_units_per_texel).round() * world_units_per_texel;
-        let snapped_center = focus_pos + center_view.inverse().transform_vector3(Vec3::new(
-            snap_x - origin_ls.x,
-            snap_y - origin_ls.y,
-            0.0,
-        ));
+        let snapped_center = focus_pos
+            + center_view.inverse().transform_vector3(Vec3::new(
+                snap_x - origin_ls.x,
+                snap_y - origin_ls.y,
+                0.0,
+            ));
 
         let view = Mat4::look_to_rh(snapped_center + ldir * light_dist, -ldir, up);
         let proj = Mat4::orthographic_rh(
@@ -248,12 +294,13 @@ impl ShadowMapRenderer {
             0.0
         };
         let u = ShadowUniform {
-            light_view_proj: Self::compute_light_view_proj(focus_pos, sun_dir).to_cols_array_2d(),
+            light_view_proj: Self::compute_light_view_proj_sized(focus_pos, sun_dir, self.map_size)
+                .to_cols_array_2d(),
             params: [
                 if enabled && strength > 0.001 { 1.0 } else { 0.0 },
                 0.0011,
                 strength,
-                1.0 / SHADOW_MAP_SIZE as f32,
+                1.0 / self.map_size.max(512) as f32,
             ],
         };
         queue.write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(&u));
@@ -280,8 +327,15 @@ impl ShadowMapRenderer {
             timestamp_writes: None,
             occlusion_query_set: None,
         });
-        rpass.set_viewport(0.0, 0.0, SHADOW_MAP_SIZE as f32, SHADOW_MAP_SIZE as f32, 0.0, 1.0);
-        rpass.set_scissor_rect(0, 0, SHADOW_MAP_SIZE, SHADOW_MAP_SIZE);
+        rpass.set_viewport(
+            0.0,
+            0.0,
+            self.map_size as f32,
+            self.map_size as f32,
+            0.0,
+            1.0,
+        );
+        rpass.set_scissor_rect(0, 0, self.map_size, self.map_size);
         rpass.set_pipeline(&self.pipeline);
         rpass.set_bind_group(0, &self.pass_bind_group, &[]);
 

@@ -4,24 +4,51 @@ use flate2::read::ZlibDecoder;
 use flate2::write::ZlibEncoder;
 use flate2::Compression;
 use glam::IVec3;
-use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::io::{Read, Write};
+#[cfg(not(target_arch = "wasm32"))]
 use std::path::Path;
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::Arc;
+#[cfg(not(target_arch = "wasm32"))]
+use parking_lot::RwLock;
+#[cfg(not(target_arch = "wasm32"))]
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+#[cfg(not(target_arch = "wasm32"))]
 use tokio::net::{TcpListener, TcpStream};
+#[cfg(not(target_arch = "wasm32"))]
 use tokio::sync::{broadcast, mpsc};
 
+#[cfg(not(target_arch = "wasm32"))]
 use crate::config::MinetestConfig;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::lua_api::LuaRuntime;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::network::lan::{LanBeaconInfo, LanBroadcaster};
+#[cfg(not(target_arch = "wasm32"))]
 use crate::paths::EnginePaths;
 use crate::registry::EngineRegistries;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::world::mapgen::{generate_chunk, MapgenPalette};
-use crate::world::{world_to_chunk, Chunk, WorldStore, CHUNK_VOLUME};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::world::{world_to_chunk, WorldStore};
+use crate::world::dimension::DimensionId;
+use crate::world::{Chunk, CHUNK_VOLUME};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SyncedMobState {
+    pub id: u64,
+    pub kind_name: String,
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    pub yaw: f32,
+    pub hp: i32,
+    pub max_hp: i32,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VoxelDelta {
@@ -45,6 +72,8 @@ pub struct RemotePlayerState {
     pub sneaking: bool,
     pub sprinting: bool,
     pub held_item: String,
+    #[serde(default)]
+    pub dimension: DimensionId,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -74,6 +103,8 @@ pub enum NetPacket {
         sneaking: bool,
         sprinting: bool,
         held_item: String,
+        #[serde(default)]
+        dimension: DimensionId,
     },
     PlayerLeave {
         player_name: String,
@@ -85,6 +116,29 @@ pub enum NetPacket {
         node_name: String,
         param1: u8,
         param2: u8,
+        #[serde(default)]
+        dimension: DimensionId,
+    },
+    BossState {
+        #[serde(default)]
+        dimension: DimensionId,
+        boss_name: String,
+        hp: i32,
+        max_hp: i32,
+        x: f32,
+        y: f32,
+        z: f32,
+        yaw: f32,
+        phase: u8,
+        defeated: bool,
+    },
+    CrystalDestroyed {
+        pillar_idx: u8,
+    },
+    MobSnapshot {
+        #[serde(default)]
+        dimension: DimensionId,
+        mobs: Vec<SyncedMobState>,
     },
     ChunkRequest {
         cx: i32,
@@ -182,6 +236,10 @@ pub fn decode_chunk_data(cx: i32, cy: i32, cz: i32, b64: &str, reg: &EngineRegis
     Some(ch)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+mod native_net {
+    use super::*;
+
 fn handle_server_chat_command(
     sender: &str,
     msg: &str,
@@ -255,15 +313,28 @@ impl LocalServerHandle {
     }
 
     pub fn record_host_block_edit(&self, wpos: IVec3, node_name: String, param1: u8, param2: u8) {
-        let (cpos, lx, ly, lz) = world_to_chunk(wpos);
-        self.chunk_deltas.write().entry(cpos).or_default().push(VoxelDelta {
-            lx: lx as u8,
-            ly: ly as u8,
-            lz: lz as u8,
-            node_name: node_name.clone(),
-            param1,
-            param2,
-        });
+        self.record_host_block_edit_in_dim(DimensionId::Overworld, wpos, node_name, param1, param2);
+    }
+
+    pub fn record_host_block_edit_in_dim(
+        &self,
+        dimension: DimensionId,
+        wpos: IVec3,
+        node_name: String,
+        param1: u8,
+        param2: u8,
+    ) {
+        if dimension == DimensionId::Overworld {
+            let (cpos, lx, ly, lz) = world_to_chunk(wpos);
+            self.chunk_deltas.write().entry(cpos).or_default().push(VoxelDelta {
+                lx: lx as u8,
+                ly: ly as u8,
+                lz: lz as u8,
+                node_name: node_name.clone(),
+                param1,
+                param2,
+            });
+        }
         let _ = self.tx.send(NetPacket::BlockEdit {
             x: wpos.x,
             y: wpos.y,
@@ -271,6 +342,7 @@ impl LocalServerHandle {
             node_name,
             param1,
             param2,
+            dimension,
         });
     }
 
@@ -286,6 +358,7 @@ impl LocalServerHandle {
             sneaking: state.sneaking,
             sprinting: state.sprinting,
             held_item: state.held_item.clone(),
+            dimension: state.dimension,
         };
         self.remote_players.write().insert(state.player_name.clone(), state);
         let _ = self.tx.send(pkt);
@@ -416,6 +489,7 @@ pub async fn start_server_with_handle(
                             sneaking: ps.sneaking,
                             sprinting: ps.sprinting,
                             held_item: ps.held_item,
+                            dimension: ps.dimension,
                         });
                     }
                 }
@@ -466,6 +540,7 @@ pub async fn start_server_with_handle(
                                     sneaking: false,
                                     sprinting: false,
                                     held_item: String::new(),
+                                    dimension: DimensionId::Overworld,
                                 });
                             }
                             NetPacket::PlayerPos { player_name, x, y, z, yaw } => {
@@ -482,6 +557,7 @@ pub async fn start_server_with_handle(
                                     sneaking: false,
                                     sprinting: false,
                                     held_item: String::new(),
+                                    dimension: DimensionId::Overworld,
                                 });
                                 entry.x = *x;
                                 entry.y = *y;
@@ -499,6 +575,7 @@ pub async fn start_server_with_handle(
                                 sneaking,
                                 sprinting,
                                 held_item,
+                                dimension,
                             } => {
                                 client_name.get_or_insert_with(|| player_name.clone());
                                 rp_c.write().insert(
@@ -514,6 +591,7 @@ pub async fn start_server_with_handle(
                                         sneaking: *sneaking,
                                         sprinting: *sprinting,
                                         held_item: held_item.clone(),
+                                        dimension: *dimension,
                                     },
                                 );
                             }
@@ -532,20 +610,22 @@ pub async fn start_server_with_handle(
                                     param2: 0,
                                 });
                             }
-                            NetPacket::BlockEdit { x, y, z, node_name, param1, param2 } => {
-                                let wpos = IVec3::new(*x, *y, *z);
-                                let id = reg_c.read().get_content_id(node_name);
-                                world_c.set_node(wpos, id, *param1, *param2);
-                                world_c.mark_priority_dirty_with_neighbors(wpos);
-                                let (cpos, lx, ly, lz) = world_to_chunk(wpos);
-                                cd_c.write().entry(cpos).or_default().push(VoxelDelta {
-                                    lx: lx as u8,
-                                    ly: ly as u8,
-                                    lz: lz as u8,
-                                    node_name: node_name.clone(),
-                                    param1: *param1,
-                                    param2: *param2,
-                                });
+                            NetPacket::BlockEdit { x, y, z, node_name, param1, param2, dimension } => {
+                                if *dimension == DimensionId::Overworld {
+                                    let wpos = IVec3::new(*x, *y, *z);
+                                    let id = reg_c.read().get_content_id(node_name);
+                                    world_c.set_node(wpos, id, *param1, *param2);
+                                    world_c.mark_priority_dirty_with_neighbors(wpos);
+                                    let (cpos, lx, ly, lz) = world_to_chunk(wpos);
+                                    cd_c.write().entry(cpos).or_default().push(VoxelDelta {
+                                        lx: lx as u8,
+                                        ly: ly as u8,
+                                        lz: lz as u8,
+                                        node_name: node_name.clone(),
+                                        param1: *param1,
+                                        param2: *param2,
+                                    });
+                                }
                             }
                             NetPacket::ChunkRequest { cx, cy, cz } => {
                                 let cpos = IVec3::new(*cx, *cy, *cz);
@@ -693,6 +773,7 @@ impl NetClientSession {
                                 sneaking: false,
                                 sprinting: false,
                                 held_item: String::new(),
+                                dimension: DimensionId::Overworld,
                             });
                             e.x = *x;
                             e.y = *y;
@@ -710,6 +791,7 @@ impl NetClientSession {
                             sneaking,
                             sprinting,
                             held_item,
+                            dimension,
                         } if player_name != &self_name => {
                             rp_r.write().insert(
                                 player_name.clone(),
@@ -724,6 +806,7 @@ impl NetClientSession {
                                     sneaking: *sneaking,
                                     sprinting: *sprinting,
                                     held_item: held_item.clone(),
+                                    dimension: *dimension,
                                 },
                             );
                         }
@@ -857,6 +940,7 @@ mod tests {
                 node_name: "mcl_core:stone".into(),
                 param1: 15,
                 param2: 3,
+                dimension: DimensionId::Overworld,
             });
             client.send(NetPacket::Chat {
                 sender: "Alice".into(),
@@ -927,6 +1011,7 @@ mod tests {
                 sneaking: false,
                 sprinting: false,
                 held_item: "mcl_core:cobble".into(),
+                dimension: DimensionId::Overworld,
             });
 
             let (welcome, client) = NetClientSession::connect("127.0.0.1", handle.port, "LanGuest")
@@ -951,6 +1036,7 @@ mod tests {
                 node_name: "mcl_core:stone".into(),
                 param1: 15,
                 param2: 0,
+                dimension: DimensionId::Overworld,
             });
             client.send(NetPacket::PlayerMove {
                 player_name: "LanGuest".into(),
@@ -963,6 +1049,7 @@ mod tests {
                 sneaking: false,
                 sprinting: true,
                 held_item: "mcl_core:stone".into(),
+                dimension: DimensionId::Overworld,
             });
 
             let mut client_got_host_edit = false;
@@ -1000,3 +1087,7 @@ mod tests {
         });
     }
 }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub use self::native_net::*;

@@ -12,6 +12,15 @@ use crate::ui::theme::{mc_shadow_text, paint_item_in_slot, ItemIconCache};
 pub use crate::ui::theme::{strip_luanti_escapes, HudIconTextures};
 use crate::world::{DimensionId, WorldStore};
 
+#[derive(Debug, Clone)]
+pub struct BossBarHud {
+    pub title: String,
+    pub hp: i32,
+    pub max_hp: i32,
+    pub phase_label: String,
+    pub color_rgb: [u8; 3],
+}
+
 pub struct HudTelemetry<'a> {
     pub atlas: Option<&'a TextureAtlas>,
     pub icon_cache: Option<&'a mut ItemIconCache>,
@@ -26,10 +35,14 @@ pub struct HudTelemetry<'a> {
     pub player_badge: Option<&'a str>,
     /// Remaining red screen hurt flash timer in `0.0..=0.25` seconds.
     pub hurt_flash: f32,
-    /// Active dimension (`Overworld` or `Nether`).
+    /// Active dimension (`Overworld`, `Nether`, or `End`).
     pub dimension: DimensionId,
-    /// Swirling purple Nether portal warp screen overlay opacity (`0.0..=1.0`).
+    /// Swirling purple portal warp screen overlay opacity (`0.0..=1.0`).
     pub portal_warp_alpha: f32,
+    /// Optional Optimus engine runtime telemetry line shown inside the `F3` overlay.
+    pub optimus_summary: Option<&'a str>,
+    /// Optional top-of-screen Boss Health Bar (Ash-Forge Colossus / Ender Dragon).
+    pub boss_bar: Option<BossBarHud>,
 }
 
 impl<'a> Default for HudTelemetry<'a> {
@@ -48,6 +61,8 @@ impl<'a> Default for HudTelemetry<'a> {
             hurt_flash: 0.0,
             dimension: DimensionId::Overworld,
             portal_warp_alpha: 0.0,
+            optimus_summary: None,
+            boss_bar: None,
         }
     }
 }
@@ -506,7 +521,7 @@ pub fn render_hud_in_rect(
 
         let yaw_norm = (player.yaw.to_degrees() + 180.0).rem_euclid(360.0) - 180.0;
         let pitch_norm = player.pitch.to_degrees().clamp(-90.0, 90.0);
-        let lines = [
+        let mut lines = vec![
             format!("Cubex-RS 0.1.0 (Mineclonia + wgpu Vulkan + LuaJIT)"),
             format!("{:.0} fps ({:.2} ms) • Render Dist: {} chunks • Graphics: {}", fps, frame_ms, settings.render_distance_chunks, settings.graphics.as_str()),
             format!("XYZ: {:.3} / {:.3} / {:.3}  (Yaw {:.1} Pitch {:.1})", player.pos.x, player.pos.y, player.pos.z, yaw_norm, pitch_norm),
@@ -522,6 +537,9 @@ pub fn render_hud_in_rect(
             target_line,
             format!("GPU: {}", gpu_name),
         ];
+        if let Some(opt) = telemetry.optimus_summary {
+            lines.push(opt.to_string());
+        }
 
         let line_step = (22.0 * fit_factor.max(0.8)).clamp(17.0, 22.0);
         let font_sz = (13.5 * fit_factor.max(0.8)).clamp(10.5, 13.5);
@@ -578,6 +596,62 @@ pub fn render_hud_in_rect(
             13.5,
             Color32::WHITE,
         );
+    }
+
+    // 6. Top-centered Boss Health Bar (Ash-Forge Colossus / Ender Dragon)
+    if let Some(ref boss) = telemetry.boss_bar {
+        if boss.max_hp > 0 && rect.width() >= 220.0 {
+            let bw = (rect.width() * 0.42).clamp(200.0, 440.0);
+            let bh = 10.0;
+            let bx = rect.center().x - bw * 0.5;
+            let by = rect.top() + 34.0;
+            let label = if boss.phase_label.is_empty() {
+                format!("{}  ({}/{})", boss.title, boss.hp.max(0), boss.max_hp)
+            } else {
+                format!(
+                    "{} - {}  ({}/{})",
+                    boss.title,
+                    boss.phase_label,
+                    boss.hp.max(0),
+                    boss.max_hp
+                )
+            };
+            mc_shadow_text(
+                &painter,
+                Pos2::new(rect.center().x, by - 5.0),
+                Align2::CENTER_BOTTOM,
+                &label,
+                14.0,
+                Color32::from_rgb(245, 224, 255),
+            );
+            let bar_rect = Rect::from_min_size(Pos2::new(bx, by), Vec2::new(bw, bh));
+            painter.rect_filled(bar_rect, 0.0, Color32::from_rgb(28, 16, 32));
+            let frac = (boss.hp.max(0) as f32 / boss.max_hp as f32).clamp(0.0, 1.0);
+            if frac > 0.0 {
+                let fill_col = Color32::from_rgb(boss.color_rgb[0], boss.color_rgb[1], boss.color_rgb[2]);
+                painter.rect_filled(
+                    Rect::from_min_size(
+                        Pos2::new(bx + 1.0, by + 1.0),
+                        Vec2::new(((bw - 2.0) * frac).max(1.0), bh - 2.0),
+                    ),
+                    0.0,
+                    fill_col,
+                );
+            }
+            for seg in 1..10 {
+                let sx = bx + bw * (seg as f32 / 10.0);
+                painter.line_segment(
+                    [Pos2::new(sx, by), Pos2::new(sx, by + bh)],
+                    Stroke::new(1.0, Color32::from_rgba_unmultiplied(0, 0, 0, 120)),
+                );
+            }
+            painter.rect_stroke(
+                bar_rect,
+                0.0,
+                Stroke::new(1.5, Color32::BLACK),
+                egui::StrokeKind::Inside,
+            );
+        }
     }
 }
 

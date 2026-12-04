@@ -1,26 +1,33 @@
 pub mod biome;
 pub mod dimension;
+pub mod end_dim;
 pub mod light;
 pub mod mapgen;
 pub mod mobs;
 pub mod nether;
 pub mod persistence;
 pub mod portal;
+pub mod progression_catalog;
 pub mod schematic;
 pub mod structures;
 
 pub use biome::{biome_name_at, sample_biome, GenBiome, SEA_LEVEL};
 pub use dimension::{scale_portal_coords, DimensionId};
+pub use end_dim::{
+    activate_end_exit_portal, ensure_end_columns, generate_end_chunk, EndPalette, END_PILLAR_RING,
+};
 pub use mapgen::chunk_y_range_for;
 pub use mobs::{
-    GuardianLaserBeam, MeleeNativeResult, MobAiState, MobManager, MobParticleEvent,
+    ActiveBossBar, GuardianLaserBeam, MeleeNativeResult, MobAiState, MobManager, MobParticleEvent,
     MobParticleKind, MobPlayerDamage, MobPlayerInput, MobProjectile, MobTickEvents, NativeMob,
     NativeMobKind, ProjectileKind, MAX_ACTIVE_MOBS_PER_DIM,
 };
 pub use nether::{
-    nether_biome_name_at, NetherBiome, NetherPalette, NETHER_CHUNK_Y_RANGE, NETHER_LAVA_LEVEL,
+    generate_ash_forge_chunk, nether_biome_name_at, NetherBiome, NetherPalette,
+    NETHER_CHUNK_Y_RANGE, NETHER_LAVA_LEVEL,
 };
 pub use portal::{PortalAxis, PortalFrame};
+pub use progression_catalog::{build_progression_textures, register_progression_catalog};
 pub use structures::{
     ensure_structure_chest_loot, locate_nearest_structure, populate_structure_chests_for_chunk,
     structure_chest_at, LootTableKind, StructureAnchor, StructureKind, StructurePalette,
@@ -45,6 +52,7 @@ pub enum WorldGenType {
     Superflat,
     Amplified,
     Skyblock,
+    Progression3D,
 }
 
 impl WorldGenType {
@@ -54,6 +62,7 @@ impl WorldGenType {
             Self::Superflat => "superflat",
             Self::Amplified => "amplified",
             Self::Skyblock => "skyblock",
+            Self::Progression3D => "progression_3d",
         }
     }
 
@@ -63,6 +72,7 @@ impl WorldGenType {
             Self::Superflat => "Superflat",
             Self::Amplified => "Amplified",
             Self::Skyblock => "Skyblock",
+            Self::Progression3D => "3-Dim Progression",
         }
     }
 
@@ -71,6 +81,7 @@ impl WorldGenType {
             "superflat" | "flat" => Self::Superflat,
             "amplified" => Self::Amplified,
             "skyblock" => Self::Skyblock,
+            "progression_3d" | "progression" | "3d" => Self::Progression3D,
             _ => Self::Default,
         }
     }
@@ -80,7 +91,8 @@ impl WorldGenType {
             Self::Default => Self::Superflat,
             Self::Superflat => Self::Amplified,
             Self::Amplified => Self::Skyblock,
-            Self::Skyblock => Self::Default,
+            Self::Skyblock => Self::Progression3D,
+            Self::Progression3D => Self::Default,
         }
     }
 }
@@ -386,7 +398,10 @@ impl WorldStore {
         gamemode: impl Into<String>,
     ) -> Self {
         let wp = world_path.as_ref().to_path_buf();
+        #[cfg(not(target_arch = "wasm32"))]
         let _ = std::fs::create_dir_all(&wp);
+        #[cfg(target_arch = "wasm32")]
+        let _ = crate::web_storage::mkdir_all(&wp);
         Self {
             chunks: RwLock::new(HashMap::with_capacity(1024)),
             dirty_queue: RwLock::new(HashSet::new()),
@@ -664,25 +679,49 @@ impl WorldStore {
 
 pub fn list_worlds(worlds_dir: &Path) -> Vec<WorldInfo> {
     let mut out = Vec::new();
-    let Ok(entries) = std::fs::read_dir(worlds_dir) else {
-        return out;
+    #[cfg(not(target_arch = "wasm32"))]
+    let world_items: Vec<(String, PathBuf)> = {
+        let Ok(entries) = std::fs::read_dir(worlds_dir) else {
+            return out;
+        };
+        entries
+            .flatten()
+            .filter_map(|ent| {
+                let path = ent.path();
+                if !path.is_dir() {
+                    return None;
+                }
+                let name = ent.file_name().to_string_lossy().to_string();
+                if name.starts_with('.') {
+                    return None;
+                }
+                Some((name, path))
+            })
+            .collect()
     };
-    for ent in entries.flatten() {
-        let path = ent.path();
-        if !path.is_dir() {
-            continue;
-        }
-        let name = ent.file_name().to_string_lossy().to_string();
-        if name.starts_with('.') {
-            continue;
-        }
+    #[cfg(target_arch = "wasm32")]
+    let world_items: Vec<(String, PathBuf)> = crate::web_storage::list_subdir_names(worlds_dir)
+        .into_iter()
+        .filter(|name| !name.starts_with('.'))
+        .map(|name| {
+            let p = worlds_dir.join(&name);
+            (name, p)
+        })
+        .collect();
+
+    for (name, path) in world_items {
         let mut gamemode = "Survival".to_string();
         let mut seed = 1337u64;
         let mut world_type = WorldGenType::Default;
         let mut difficulty = Difficulty::Normal;
         let mut gamerules = Gamerules::default();
 
-        if let Ok(mt) = std::fs::read_to_string(path.join("world.mt")) {
+        #[cfg(not(target_arch = "wasm32"))]
+        let mt_opt = std::fs::read_to_string(path.join("world.mt")).ok();
+        #[cfg(target_arch = "wasm32")]
+        let mt_opt = crate::web_storage::read_str(&path.join("world.mt"));
+
+        if let Some(mt) = mt_opt {
             for line in mt.lines() {
                 if let Some((k, v)) = line.split_once('=') {
                     let key = k.trim();
@@ -706,7 +745,11 @@ pub fn list_worlds(worlds_dir: &Path) -> Vec<WorldInfo> {
                 }
             }
         }
-        if let Ok(meta) = std::fs::read_to_string(path.join("map_meta.txt")) {
+        #[cfg(not(target_arch = "wasm32"))]
+        let meta_opt = std::fs::read_to_string(path.join("map_meta.txt")).ok();
+        #[cfg(target_arch = "wasm32")]
+        let meta_opt = crate::web_storage::read_str(&path.join("map_meta.txt"));
+        if let Some(meta) = meta_opt {
             for line in meta.lines() {
                 if let Some((k, v)) = line.split_once('=') {
                     if k.trim() == "seed" {
@@ -770,7 +813,12 @@ pub fn next_default_world_name(worlds_dir: &Path) -> String {
             format!("New World {idx}")
         };
         let safe = sanitize_world_folder_name(&candidate);
-        if !worlds_dir.join(&safe).exists() && !worlds_dir.join(&candidate).exists() {
+        #[cfg(not(target_arch = "wasm32"))]
+        let free = !worlds_dir.join(&safe).exists() && !worlds_dir.join(&candidate).exists();
+        #[cfg(target_arch = "wasm32")]
+        let free = !crate::web_storage::exists(&worlds_dir.join(&safe))
+            && !crate::web_storage::exists(&worlds_dir.join(&candidate));
+        if free {
             return candidate;
         }
     }
@@ -786,7 +834,10 @@ pub fn create_world_ex(
     difficulty: Difficulty,
     gamerules: Gamerules,
 ) -> anyhow::Result<WorldInfo> {
+    #[cfg(not(target_arch = "wasm32"))]
     std::fs::create_dir_all(worlds_dir)?;
+    #[cfg(target_arch = "wasm32")]
+    crate::web_storage::mkdir_all(worlds_dir)?;
     let base_safe = sanitize_world_folder_name(name);
     let mut suffix = 0u32;
     let (final_safe, path) = loop {
@@ -796,7 +847,11 @@ pub fn create_world_ex(
             format!("{base_safe}_{}", suffix + 1)
         };
         let candidate_path = worlds_dir.join(&candidate);
-        match std::fs::create_dir(&candidate_path) {
+        #[cfg(not(target_arch = "wasm32"))]
+        let mk_res = std::fs::create_dir(&candidate_path);
+        #[cfg(target_arch = "wasm32")]
+        let mk_res = crate::web_storage::create_dir_exclusive(&candidate_path);
+        match mk_res {
             Ok(()) => break (candidate, candidate_path),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
                 suffix = suffix.saturating_add(1);
@@ -812,24 +867,28 @@ pub fn create_world_ex(
     } else {
         "Survival"
     };
-    std::fs::write(
-        path.join("world.mt"),
-        format!(
-            "gameid = mineclonia\nbackend = sqlite3\ncreative_mode = {}\ngamemode = {}\nseed = {seed}\nworld_type = {}\ndifficulty = {}\nkeep_inventory = {}\ndo_daylight_cycle = {}\npvp = {}\nfall_damage = {}\nload_mod_cubex_bridge = true\n",
-            if creative { "true" } else { "false" },
-            gm_label,
-            world_type.as_str(),
-            difficulty.as_str(),
-            gamerules.keep_inventory,
-            gamerules.do_daylight_cycle,
-            gamerules.pvp,
-            gamerules.fall_damage,
-        ),
-    )?;
-    std::fs::write(
-        path.join("map_meta.txt"),
-        format!("mg_name = v7\nseed = {seed}\n[end_of_params]\n"),
-    )?;
+    let mt_body = format!(
+        "gameid = mineclonia\nbackend = sqlite3\ncreative_mode = {}\ngamemode = {}\nseed = {seed}\nworld_type = {}\ndifficulty = {}\nkeep_inventory = {}\ndo_daylight_cycle = {}\npvp = {}\nfall_damage = {}\nload_mod_cubex_bridge = true\n",
+        if creative { "true" } else { "false" },
+        gm_label,
+        world_type.as_str(),
+        difficulty.as_str(),
+        gamerules.keep_inventory,
+        gamerules.do_daylight_cycle,
+        gamerules.pvp,
+        gamerules.fall_damage,
+    );
+    let meta_body = format!("mg_name = v7\nseed = {seed}\n[end_of_params]\n");
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        std::fs::write(path.join("world.mt"), mt_body)?;
+        std::fs::write(path.join("map_meta.txt"), meta_body)?;
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        crate::web_storage::write_str(&path.join("world.mt"), &mt_body)?;
+        crate::web_storage::write_str(&path.join("map_meta.txt"), &meta_body)?;
+    }
     Ok(WorldInfo {
         name: final_safe,
         path,
@@ -842,9 +901,12 @@ pub fn create_world_ex(
 }
 
 pub fn delete_world(world_path: &Path) -> anyhow::Result<()> {
+    #[cfg(not(target_arch = "wasm32"))]
     if world_path.exists() && world_path.is_dir() {
         std::fs::remove_dir_all(world_path)?;
     }
+    #[cfg(target_arch = "wasm32")]
+    crate::web_storage::remove_tree(world_path);
     Ok(())
 }
 

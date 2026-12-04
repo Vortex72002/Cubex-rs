@@ -2,7 +2,9 @@ use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::sync::Arc;
+#[cfg(not(target_arch = "wasm32"))]
 use std::time::{Duration, Instant};
+#[cfg(not(target_arch = "wasm32"))]
 use tokio::net::{TcpStream, UdpSocket};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -53,7 +55,11 @@ pub fn featured_servers() -> Vec<ServerEntry> {
 
 pub fn load_servers(path: &Path) -> Vec<ServerEntry> {
     let mut all = Vec::new();
-    if let Ok(raw) = std::fs::read_to_string(path) {
+    #[cfg(not(target_arch = "wasm32"))]
+    let raw_opt = std::fs::read_to_string(path).ok();
+    #[cfg(target_arch = "wasm32")]
+    let raw_opt = crate::web_storage::read_str(path);
+    if let Some(raw) = raw_opt {
         if let Ok(custom) = serde_json::from_str::<Vec<ServerEntry>>(&raw) {
             all.extend(custom.into_iter().filter(|s| !s.featured));
         }
@@ -66,14 +72,22 @@ pub fn save_custom_servers(path: &Path, entries: &[ServerEntry]) {
         .iter()
         .filter(|s| !s.featured && !s.is_lan)
         .collect();
-    if let Some(p) = path.parent() {
-        let _ = std::fs::create_dir_all(p);
-    }
     if let Ok(json) = serde_json::to_string_pretty(&custom) {
-        let _ = std::fs::write(path, json);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if let Some(p) = path.parent() {
+                let _ = std::fs::create_dir_all(p);
+            }
+            let _ = std::fs::write(path, json);
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = crate::web_storage::write_str(path, &json);
+        }
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn get_local_ip() -> String {
     let Ok(sock) = std::net::UdpSocket::bind("0.0.0.0:0") else {
         return "127.0.0.1".into();
@@ -86,6 +100,7 @@ pub fn get_local_ip() -> String {
     "127.0.0.1".into()
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// Async tokio UDP (Luanti peer-init) + TCP fallback server status probe.
 pub async fn ping_server(host: &str, port: u16, timeout_dur: Duration) -> (bool, Option<u32>) {
     let addr = format!("{host}:{port}");
@@ -112,6 +127,7 @@ pub async fn ping_server(host: &str, port: u16, timeout_dur: Duration) -> (bool,
     (false, None)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub async fn scan_lan_servers() -> Vec<ServerEntry> {
     crate::network::lan::discover_lan_servers(Duration::from_millis(300)).await
 }
@@ -124,6 +140,7 @@ pub struct AsyncServerRefresh {
 }
 
 impl AsyncServerRefresh {
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn trigger(&self, rt: &tokio::runtime::Runtime, current: Vec<ServerEntry>) {
         {
             let mut busy = self.in_progress.lock();

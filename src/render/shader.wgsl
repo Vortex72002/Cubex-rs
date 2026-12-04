@@ -270,7 +270,9 @@ fn shade_voxel(in: VertexOut, texel: vec4<f32>) -> vec4<f32> {
     let hand_warm_color = vec3<f32>(1.0, 0.62, 0.267); // #FF9E44 warm orange-gold torch light
     var rgb: vec3<f32>;
     var out_alpha = texel.a * in.tint.a;
-    let is_nether = cam.camera_pos.w > 0.5;
+    let dim_id = i32(cam.camera_pos.w + 0.5);
+    let is_nether = dim_id == 1;
+    let is_end = dim_id == 2;
     let is_portal = (in.mat_flags & 4u) != 0u;
 
     if (is_portal) {
@@ -285,7 +287,39 @@ fn shade_voxel(in: VertexOut, texel: vec4<f32>) -> vec4<f32> {
         if (fog_end < 4000.0) {
             let dist = distance(in.world_pos, cam.camera_pos.xyz);
             let eff_end = max(32.0, fog_end);
-            let fog_start = eff_end * select(0.65, 0.32, is_nether);
+            let fog_start = eff_end * select(0.65, 0.32, is_nether || is_end);
+            let fog_t = smoothstep(fog_start, eff_end, dist);
+            rgb = mix(rgb, cam.fog_color_dist.rgb, fog_t);
+        }
+        if (cam.enhance_flags.x > 0.5 && cam.enhance_flags.z < 0.5) {
+            rgb = aces_filmic(rgb);
+        }
+        return vec4<f32>(rgb, out_alpha);
+    }
+
+    if (is_end) {
+        let n = face_normal_from_dir(in.face_dir);
+        let end_ambient = vec3<f32>(0.26, 0.24, 0.34);
+        let moon_ndotl = max(dot(n, normalize(vec3<f32>(0.22, 0.90, -0.35))), 0.0);
+        let moon_contrib = base_albedo * vec3<f32>(0.44, 0.38, 0.58) * moon_ndotl;
+        let ambient_floor = base_albedo * end_ambient * (dir_shade * ao);
+        let block_contrib = base_albedo * vec3<f32>(0.85, 0.65, 1.0) * (block_lit * dir_shade * ao * 1.10);
+        let hand_contrib = base_albedo * hand_warm_color * (hand_light * 1.28 * (0.65 + 0.35 * dir_shade));
+
+        rgb = (ambient_floor + moon_contrib + block_contrib + hand_contrib) * cam.flags.w;
+        if ((in.mat_flags & 2u) != 0u) {
+            let bloom_boost = select(0.54, 1.05, cam.enhance_flags.z > 0.5);
+            rgb += texel.rgb * vec3<f32>(0.92, 0.52, 1.24) * bloom_boost;
+        }
+        if (in.hurt_flash == 1u) {
+            let flash_red = vec3<f32>(0.96, 0.14, 0.14) * max(0.55, dir_shade * max(0.35, block_lit));
+            rgb = mix(rgb, flash_red, 0.62);
+        }
+        let fog_end = cam.fog_color_dist.w;
+        if (fog_end < 4000.0) {
+            let dist = distance(in.world_pos, cam.camera_pos.xyz);
+            let eff_end = max(32.0, fog_end);
+            let fog_start = eff_end * 0.45;
             let fog_t = smoothstep(fog_start, eff_end, dist);
             rgb = mix(rgb, cam.fog_color_dist.rgb, fog_t);
         }

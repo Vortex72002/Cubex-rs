@@ -96,6 +96,28 @@ fn fs_sky(in: SkyOut) -> @location(0) vec4<f32> {
     var col = mix(horizon, zenith, up_t);
     col = mix(col, ground, down_t);
 
+    if (sky.params.w < -1.5) {
+        // The End: dark indigo-violet nebula + rich spherical starfield
+        let neb = fbm_clouds(dir.xz / (abs(dir.y) + 0.35) * 1.1 + vec2<f32>(time * 0.004, -time * 0.002), 3);
+        let neb_tint = mix(vec3<f32>(0.02, 0.01, 0.06), vec3<f32>(0.22, 0.07, 0.34), smoothstep(0.32, 0.78, neb));
+        col = col + neb_tint * 0.65;
+
+        let star_pos = dir * 195.0;
+        let star_cell = floor(star_pos);
+        let star_f = fract(star_pos) - 0.5;
+        let star_seed = hash31(star_cell);
+        if (star_seed > 0.974) {
+            let radial = clamp(1.0 - length(star_f) * 2.2, 0.0, 1.0);
+            let twinkle = 0.65 + 0.35 * sin(time * 2.2 + star_seed * 61.7);
+            let tint = select(vec3<f32>(0.88, 0.84, 1.0), vec3<f32>(0.68, 0.94, 1.0), star_seed > 0.99);
+            col = col + tint * (radial * radial * twinkle * 1.4);
+        }
+        if (sky.params.x > 0.5 && sky.params.y < 0.5) {
+            col = aces_filmic(col);
+        }
+        return vec4<f32>(col, 1.0);
+    }
+
     if (sky.params.w < -0.5) {
         let shimmer = exp(-abs(dir.y) * 5.0) * (0.12 + 0.04 * sin(time * 1.8 + dir.x * 4.0));
         col = col + sky.sun_color.rgb * shimmer * 0.25;

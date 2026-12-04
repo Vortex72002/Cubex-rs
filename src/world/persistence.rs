@@ -169,17 +169,27 @@ fn write_framed_zlib(path: &Path, magic: &[u8; 4], payload: &[u8]) -> anyhow::Re
     framed.extend_from_slice(&PERSIST_VERSION.to_le_bytes());
     framed.extend_from_slice(&compressed);
 
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let tmp = path.with_extension("bin.tmp");
+        std::fs::write(&tmp, &framed)?;
+        std::fs::rename(&tmp, path)?;
     }
-    let tmp = path.with_extension("bin.tmp");
-    std::fs::write(&tmp, &framed)?;
-    std::fs::rename(&tmp, path)?;
+    #[cfg(target_arch = "wasm32")]
+    {
+        crate::web_storage::write_bytes(path, &framed)?;
+    }
     Ok(())
 }
 
 fn read_framed_zlib(path: &Path, expected_magic: &[u8; 4]) -> anyhow::Result<Vec<u8>> {
+    #[cfg(not(target_arch = "wasm32"))]
     let raw = std::fs::read(path)?;
+    #[cfg(target_arch = "wasm32")]
+    let raw = crate::web_storage::read_bytes(path)?;
     if raw.len() < 6 || &raw[0..4] != expected_magic {
         anyhow::bail!("Invalid binary header in {}", path.display());
     }
@@ -211,22 +221,36 @@ fn write_world_mt(world: &WorldStore) -> anyhow::Result<()> {
         gr.pvp,
         gr.fall_damage,
     );
-    std::fs::write(world.world_path.join("world.mt"), content)?;
-    std::fs::write(
-        world.world_path.join("map_meta.txt"),
-        format!("mg_name = v7\nseed = {}\n[end_of_params]\n", world.seed),
-    )?;
+    let meta_content = format!("mg_name = v7\nseed = {}\n[end_of_params]\n", world.seed);
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        std::fs::write(world.world_path.join("world.mt"), content)?;
+        std::fs::write(world.world_path.join("map_meta.txt"), meta_content)?;
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        crate::web_storage::write_str(&world.world_path.join("world.mt"), &content)?;
+        crate::web_storage::write_str(&world.world_path.join("map_meta.txt"), &meta_content)?;
+    }
     Ok(())
 }
 
 fn resolve_load_bin(world: &WorldStore, filename: &str) -> Option<PathBuf> {
     let dim_path = world.dimension_dir().join(filename);
-    if dim_path.is_file() {
+    #[cfg(not(target_arch = "wasm32"))]
+    let dim_ok = dim_path.is_file();
+    #[cfg(target_arch = "wasm32")]
+    let dim_ok = crate::web_storage::exists(&dim_path);
+    if dim_ok {
         return Some(dim_path);
     }
     if world.dimension == DimensionId::Overworld {
         let legacy = world.world_path.join(filename);
-        if legacy.is_file() {
+        #[cfg(not(target_arch = "wasm32"))]
+        let leg_ok = legacy.is_file();
+        #[cfg(target_arch = "wasm32")]
+        let leg_ok = crate::web_storage::exists(&legacy);
+        if leg_ok {
             return Some(legacy);
         }
     }
@@ -440,8 +464,16 @@ pub fn save_world_players(
     reg: &EngineRegistries,
     players: &[&ObjectState],
 ) -> anyhow::Result<()> {
-    std::fs::create_dir_all(&world.world_path)?;
-    std::fs::create_dir_all(world.dimension_dir())?;
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        std::fs::create_dir_all(&world.world_path)?;
+        std::fs::create_dir_all(world.dimension_dir())?;
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        crate::web_storage::mkdir_all(&world.world_path)?;
+        crate::web_storage::mkdir_all(&world.dimension_dir())?;
+    }
     if world.dimension == DimensionId::Overworld {
         write_world_mt(world)?;
     }
@@ -455,7 +487,10 @@ pub fn save_world_players(
 
 /// Persist modified chunks and node metadata for a single dimension (`world/overworld/` or `world/nether/`).
 pub fn save_dimension_chunks(world: &WorldStore, reg: &EngineRegistries) -> anyhow::Result<()> {
+    #[cfg(not(target_arch = "wasm32"))]
     std::fs::create_dir_all(world.dimension_dir())?;
+    #[cfg(target_arch = "wasm32")]
+    crate::web_storage::mkdir_all(&world.dimension_dir())?;
     save_chunks_bin(world, reg)?;
     save_nodemeta_bin(world)?;
     Ok(())
@@ -494,7 +529,11 @@ pub fn load_world(
     let mut gamemode = world.gamemode.read().clone();
     let mut seed = world.seed;
 
-    if let Ok(mt) = std::fs::read_to_string(world.world_path.join("world.mt")) {
+    #[cfg(not(target_arch = "wasm32"))]
+    let mt_opt = std::fs::read_to_string(world.world_path.join("world.mt")).ok();
+    #[cfg(target_arch = "wasm32")]
+    let mt_opt = crate::web_storage::read_str(&world.world_path.join("world.mt"));
+    if let Some(mt) = mt_opt {
         for line in mt.lines() {
             if let Some((k, v)) = line.split_once('=') {
                 let key = k.trim();

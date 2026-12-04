@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use crate::optimus::{CpuAssistMode, CpuProfileId, FakeFrameMode, GpuProfileId};
 use crate::world::{Difficulty, Gamerules, WorldGenType};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -369,6 +370,14 @@ pub struct EngineSettings {
     pub relay_address: String,
     pub relay_secret: String,
     pub relay_enable_wan_tunnel: bool,
+    #[serde(default)]
+    pub optimus_cpu_profile: CpuProfileId,
+    #[serde(default)]
+    pub optimus_gpu_profile: GpuProfileId,
+    #[serde(default)]
+    pub optimus_cpu_assist: CpuAssistMode,
+    #[serde(default)]
+    pub optimus_fake_frame: FakeFrameMode,
 }
 
 impl Default for EngineSettings {
@@ -444,6 +453,10 @@ impl Default for EngineSettings {
             relay_address: "192.168.0.146:30000".into(),
             relay_secret: "vortex-friends-only".into(),
             relay_enable_wan_tunnel: false,
+            optimus_cpu_profile: CpuProfileId::Auto,
+            optimus_gpu_profile: GpuProfileId::Auto,
+            optimus_cpu_assist: CpuAssistMode::Auto,
+            optimus_fake_frame: FakeFrameMode::Auto,
         }
     }
 }
@@ -604,22 +617,38 @@ impl EngineSettings {
     }
 
     pub fn save_toml(&self, path: &Path) -> anyhow::Result<()> {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
         let body = toml::to_string_pretty(self)?;
-        std::fs::write(path, body)?;
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(path, body)?;
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            crate::web_storage::write_str(path, &body)?;
+        }
         Ok(())
     }
 
     pub fn load_toml(path: &Path) -> anyhow::Result<Self> {
+        #[cfg(not(target_arch = "wasm32"))]
         let text = std::fs::read_to_string(path)?;
+        #[cfg(target_arch = "wasm32")]
+        let text = crate::web_storage::read_str(path)
+            .ok_or_else(|| anyhow::anyhow!("Missing settings.toml in localStorage"))?;
         let parsed: Self = toml::from_str(&text)?;
         Ok(parsed)
     }
 
     pub fn overlay_graphics_from_toml(&mut self, path: &Path) {
+        #[cfg(not(target_arch = "wasm32"))]
         if !path.is_file() {
+            return;
+        }
+        #[cfg(target_arch = "wasm32")]
+        if !crate::web_storage::exists(path) {
             return;
         }
         if let Ok(loaded) = Self::load_toml(path) {
@@ -649,6 +678,10 @@ impl EngineSettings {
                 self.relay_secret = loaded.relay_secret;
             }
             self.relay_enable_wan_tunnel = loaded.relay_enable_wan_tunnel;
+            self.optimus_cpu_profile = loaded.optimus_cpu_profile;
+            self.optimus_gpu_profile = loaded.optimus_gpu_profile;
+            self.optimus_cpu_assist = loaded.optimus_cpu_assist;
+            self.optimus_fake_frame = loaded.optimus_fake_frame;
         }
     }
 }
@@ -664,7 +697,11 @@ impl MinetestConfig {
     pub fn load(path: impl AsRef<Path>) -> Self {
         let path = path.as_ref().to_path_buf();
         let mut values = Self::default_map();
-        if let Ok(text) = std::fs::read_to_string(&path) {
+        #[cfg(not(target_arch = "wasm32"))]
+        let raw_opt = std::fs::read_to_string(&path).ok();
+        #[cfg(target_arch = "wasm32")]
+        let raw_opt = crate::web_storage::read_str(&path);
+        if let Some(text) = raw_opt {
             for line in text.lines() {
                 let trimmed = line.trim();
                 if trimmed.is_empty() || trimmed.starts_with('#') {
@@ -749,6 +786,10 @@ impl MinetestConfig {
         m.insert("cubex_relay_address".into(), "192.168.0.146:30000".into());
         m.insert("cubex_relay_secret".into(), "vortex-friends-only".into());
         m.insert("cubex_relay_wan_tunnel".into(), "false".into());
+        m.insert("cubex_optimus_cpu_profile".into(), "auto".into());
+        m.insert("cubex_optimus_gpu_profile".into(), "auto".into());
+        m.insert("cubex_optimus_cpu_assist".into(), "auto".into());
+        m.insert("cubex_optimus_fake_frame".into(), "auto".into());
         m
     }
 
@@ -788,14 +829,21 @@ impl MinetestConfig {
     }
 
     pub fn save(&self) -> anyhow::Result<()> {
-        if let Some(parent) = self.path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
         let mut out = String::from("# Cubex-RS / Mineclonia Configuration (auto-managed & deduplicated)\n\n");
         for (k, v) in &self.values {
             out.push_str(&format!("{k} = {v}\n"));
         }
-        std::fs::write(&self.path, out)?;
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if let Some(parent) = self.path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(&self.path, out)?;
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            crate::web_storage::write_str(&self.path, &out)?;
+        }
         Ok(())
     }
 
@@ -937,6 +985,18 @@ impl MinetestConfig {
             }
         }
         es.relay_enable_wan_tunnel = self.get_bool("cubex_relay_wan_tunnel", false);
+        if let Some(v) = self.get("cubex_optimus_cpu_profile") {
+            es.optimus_cpu_profile = CpuProfileId::from_str_loose(v);
+        }
+        if let Some(v) = self.get("cubex_optimus_gpu_profile") {
+            es.optimus_gpu_profile = GpuProfileId::from_str_loose(v);
+        }
+        if let Some(v) = self.get("cubex_optimus_cpu_assist") {
+            es.optimus_cpu_assist = CpuAssistMode::from_str_loose(v);
+        }
+        if let Some(v) = self.get("cubex_optimus_fake_frame") {
+            es.optimus_fake_frame = FakeFrameMode::from_str_loose(v);
+        }
         es.gamerules = Gamerules {
             keep_inventory: self.get_bool("mcl_keepInventory", true),
             do_daylight_cycle: self.get_bool("cubex_do_daylight_cycle", true),
@@ -1016,6 +1076,10 @@ impl MinetestConfig {
         self.set("cubex_relay_address", &es.relay_address);
         self.set("cubex_relay_secret", &es.relay_secret);
         self.set("cubex_relay_wan_tunnel", es.relay_enable_wan_tunnel);
+        self.set("cubex_optimus_cpu_profile", es.optimus_cpu_profile.as_str());
+        self.set("cubex_optimus_gpu_profile", es.optimus_gpu_profile.as_str());
+        self.set("cubex_optimus_cpu_assist", es.optimus_cpu_assist.as_str());
+        self.set("cubex_optimus_fake_frame", es.optimus_fake_frame.as_str());
         self.set("mcl_keepInventory", es.gamerules.keep_inventory);
         self.set("cubex_do_daylight_cycle", es.gamerules.do_daylight_cycle);
         self.set("enable_pvp", es.gamerules.pvp);
@@ -1236,6 +1300,49 @@ mod tests {
         assert_eq!(overlaid.relay_address, "192.168.0.200:31234");
         assert_eq!(overlaid.relay_secret, "custom-secret");
         assert!(overlaid.relay_enable_wan_tunnel);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn optimus_settings_persist_and_default_cleanly() {
+        let dir = std::env::temp_dir().join(format!("cubex_optimus_cfg_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let toml_path = dir.join("settings.toml");
+        let conf_path = dir.join("minetest.conf");
+
+        // Legacy TOML missing Optimus fields should deserialize safely to Auto
+        std::fs::write(&toml_path, "fov = 75.0\nvsync = false\n").unwrap();
+        let mut legacy = EngineSettings::default();
+        legacy.overlay_graphics_from_toml(&toml_path);
+        assert_eq!(legacy.optimus_cpu_profile, CpuProfileId::Auto);
+        assert_eq!(legacy.optimus_gpu_profile, GpuProfileId::Auto);
+        assert_eq!(legacy.optimus_cpu_assist, CpuAssistMode::Auto);
+        assert_eq!(legacy.optimus_fake_frame, FakeFrameMode::Auto);
+
+        let mut custom = EngineSettings::default();
+        custom.optimus_cpu_profile = CpuProfileId::CoreLegacy;
+        custom.optimus_gpu_profile = GpuProfileId::Gtx745;
+        custom.optimus_cpu_assist = CpuAssistMode::ForceOn;
+        custom.optimus_fake_frame = FakeFrameMode::ForceOn;
+        custom.save_toml(&toml_path).unwrap();
+
+        let mut reloaded = EngineSettings::default();
+        reloaded.overlay_graphics_from_toml(&toml_path);
+        assert_eq!(reloaded.optimus_cpu_profile, CpuProfileId::CoreLegacy);
+        assert_eq!(reloaded.optimus_gpu_profile, GpuProfileId::Gtx745);
+        assert_eq!(reloaded.optimus_cpu_assist, CpuAssistMode::ForceOn);
+        assert_eq!(reloaded.optimus_fake_frame, FakeFrameMode::ForceOn);
+
+        let mut mt = MinetestConfig::load(&conf_path);
+        mt.apply_engine_settings(&custom);
+        mt.save().unwrap();
+        let mt_back = MinetestConfig::load(&conf_path).to_engine_settings("default");
+        assert_eq!(mt_back.optimus_cpu_profile, CpuProfileId::CoreLegacy);
+        assert_eq!(mt_back.optimus_gpu_profile, GpuProfileId::Gtx745);
+        assert_eq!(mt_back.optimus_cpu_assist, CpuAssistMode::ForceOn);
+        assert_eq!(mt_back.optimus_fake_frame, FakeFrameMode::ForceOn);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

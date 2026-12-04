@@ -1,6 +1,7 @@
 pub mod bloom;
 pub mod camera;
 pub mod entity_model;
+pub mod fake_frame;
 pub mod frustum;
 pub mod mesher;
 pub mod pipeline;
@@ -27,7 +28,8 @@ pub use self::player_model::{
 };
 pub use self::shadow::ShadowMapRenderer;
 pub use self::sky::{
-    compute_nether_sky_palette, compute_sky_palette, SkyPalette, SkyRenderer, SkyUniform,
+    compute_end_sky_palette, compute_nether_sky_palette, compute_sky_palette, SkyPalette,
+    SkyRenderer, SkyUniform,
 };
 pub use self::viewmodel::{
     build_viewmodel_mesh, build_viewmodel_mesh_ex, build_viewmodel_mesh_with_skin,
@@ -39,16 +41,18 @@ use glam::{IVec3, Mat4, Vec3};
 use image::RgbaImage;
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
-use std::time::Instant;
+use web_time::Instant;
 use wgpu::util::DeviceExt;
 use winit::window::Window;
 
 use crate::config::{AnisotropyQuality, EngineSettings};
+use crate::optimus::{is_chunk_occluded_by_solid_neighbors, OptimusFrameConfig};
 use crate::registry::EngineRegistries;
 use crate::textures::TextureAtlas;
 use crate::world::light::relight_around_pos;
 use crate::world::{DimensionId, WorldStore};
 
+use self::fake_frame::{FakeFramePass, FakeFrameTargets};
 use self::frustum::Frustum;
 use self::mesher::{mesh_chunks_parallel_with_atlas, ChunkMeshData, VoxelVertex};
 
@@ -105,6 +109,8 @@ pub struct GpuChunkMesh {
     pub trans_vb: Option<wgpu::Buffer>,
     pub trans_ib: Option<wgpu::Buffer>,
     pub trans_index_count: u32,
+    pub opaque_full_chunk: bool,
+    pub vram_bytes: usize,
 }
 
 /// Camera and visibility descriptor for rendering one viewport (full-screen, split-screen, quad-split, or multi-monitor).
@@ -126,6 +132,7 @@ pub struct ViewportCamera {
 #[derive(Debug, Clone)]
 pub struct RemotePlayerRenderSnapshot {
     pub name: String,
+    pub dimension: DimensionId,
     pub pos: Vec3,
     pub yaw: f32,
     pub pitch: f32,
@@ -140,6 +147,7 @@ pub struct RemotePlayerRenderSnapshot {
 /// Cached GPU buffers and skeletal state for one remote LAN player.
 pub struct RemotePlayerRenderSlot {
     pub world_pos: Vec3,
+    pub dimension: DimensionId,
     pub model: PlayerModelState,
     body_buffers: IndexedMeshBuffers,
     overlay_buffers: IndexedMeshBuffers,
@@ -154,6 +162,7 @@ impl RemotePlayerRenderSlot {
     fn new() -> Self {
         Self {
             world_pos: Vec3::ZERO,
+            dimension: DimensionId::Overworld,
             model: PlayerModelState::new(),
             body_buffers: IndexedMeshBuffers::empty(),
             overlay_buffers: IndexedMeshBuffers::empty(),
@@ -288,10 +297,19 @@ pub struct WgpuRenderer {
     shadow: ShadowMapRenderer,
     bloom: BloomPostProcess,
     bloom_targets: Option<BloomTargets>,
+    fake_frame: Option<FakeFramePass>,
+    fake_frame_targets: Option<FakeFrameTargets>,
+    optimus_cfg: OptimusFrameConfig,
+    prev_vp_matrix: Option<Mat4>,
+    curr_vp_matrix: Option<Mat4>,
+    last_cam_pos: Option<Vec3>,
+    interp_toggle: bool,
+    last_frame_interpolated: bool,
 
     pub egui_renderer: egui_wgpu::Renderer,
     pub chunk_meshes: HashMap<IVec3, GpuChunkMesh>,
     pub nether_chunk_meshes: HashMap<IVec3, GpuChunkMesh>,
+    pub end_chunk_meshes: HashMap<IVec3, GpuChunkMesh>,
 
     // Selection wireframe & progressive break crack overlay
     selection_vb: Option<wgpu::Buffer>,
@@ -306,6 +324,7 @@ pub struct WgpuRenderer {
     // 3D block-break & atmospheric particle systems per dimension
     pub particles: ParticleSystem,
     pub nether_particles: ParticleSystem,
+    pub end_particles: ParticleSystem,
 
     // First-person viewmodel state & GPU buffers
     pub viewmodel: ViewmodelState,
@@ -352,8 +371,13 @@ pub struct WgpuRenderer {
     entity_tex_cache: HashMap<String, (wgpu::BindGroup, u32, u32)>,
     entity_draw_batches: Vec<(String, IndexedMeshBuffers)>,
     nether_entity_draw_batches: Vec<(String, IndexedMeshBuffers)>,
+    end_entity_draw_batches: Vec<(String, IndexedMeshBuffers)>,
     laser_vb: Option<wgpu::Buffer>,
     laser_vert_count: u32,
+    nether_laser_vb: Option<wgpu::Buffer>,
+    nether_laser_vert_count: u32,
+    end_laser_vb: Option<wgpu::Buffer>,
+    end_laser_vert_count: u32,
 
     // Offscreen cloud-streaming render target & readback buffer (for mobile LAN streaming)
     stream_target: Option<(wgpu::Texture, wgpu::TextureView, wgpu::TextureView, u32, u32)>,
@@ -365,21 +389,26 @@ pub struct WgpuRenderer {
 }
 
 fn preferred_wgpu_backends() -> wgpu::Backends {
-    #[cfg(target_os = "macos")]
+    #[cfg(target_arch = "wasm32")]
+    {
+        wgpu::Backends::BROWSER_WEBGPU | wgpu::Backends::GL
+    }
+    #[cfg(all(not(target_arch = "wasm32"), target_os = "macos"))]
     {
         wgpu::Backends::METAL
     }
-    #[cfg(target_os = "windows")]
+    #[cfg(all(not(target_arch = "wasm32"), target_os = "windows"))]
     {
         wgpu::Backends::DX12 | wgpu::Backends::VULKAN
     }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    #[cfg(not(any(target_arch = "wasm32", target_os = "macos", target_os = "windows")))]
     {
         wgpu::Backends::VULKAN | wgpu::Backends::GL
     }
 }
 
 impl WgpuRenderer {
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn new_windowed(window: Arc<Window>, atlas: &TextureAtlas) -> anyhow::Result<Self> {
         let size = window.inner_size();
         let width = size.width.max(1);
@@ -425,7 +454,7 @@ impl WgpuRenderer {
             desired_maximum_frame_latency: 2,
         };
 
-        let renderer = Self::init_core(
+        let renderer = pollster::block_on(Self::init_core_async(
             instance,
             Some(surface),
             adapter,
@@ -433,13 +462,83 @@ impl WgpuRenderer {
             surface_config,
             no_vsync_mode,
             atlas,
-        )?;
+        ))?;
         if let Some(ref surf) = renderer.surface {
             surf.configure(&renderer.device, &renderer.surface_config);
         }
         Ok(renderer)
     }
 
+    #[cfg(target_arch = "wasm32")]
+    pub async fn new_web_canvas(window: Arc<Window>, atlas: &TextureAtlas) -> anyhow::Result<Self> {
+        let size = window.inner_size();
+        let width = size.width.max(1);
+        let height = size.height.max(1);
+
+        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+            backends: preferred_wgpu_backends(),
+            ..Default::default()
+        });
+
+        let surface = instance.create_surface(window)?;
+        let adapter = instance
+            .request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::HighPerformance,
+                compatible_surface: Some(&surface),
+                force_fallback_adapter: false,
+            })
+            .await
+            .ok_or_else(|| anyhow::anyhow!("No WebGPU or WebGL2 adapter available"))?;
+
+        let caps = surface.get_capabilities(&adapter);
+        let format = caps
+            .formats
+            .iter()
+            .copied()
+            .find(|f| f.is_srgb())
+            .unwrap_or(caps.formats[0]);
+
+        let present_mode = if caps.present_modes.contains(&wgpu::PresentMode::AutoVsync) {
+            wgpu::PresentMode::AutoVsync
+        } else {
+            caps.present_modes
+                .first()
+                .copied()
+                .unwrap_or(wgpu::PresentMode::Fifo)
+        };
+
+        let surface_config = wgpu::SurfaceConfiguration {
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            format,
+            width,
+            height,
+            present_mode,
+            alpha_mode: caps
+                .alpha_modes
+                .first()
+                .copied()
+                .unwrap_or(wgpu::CompositeAlphaMode::Auto),
+            view_formats: vec![],
+            desired_maximum_frame_latency: 2,
+        };
+
+        let renderer = Self::init_core_async(
+            instance,
+            Some(surface),
+            adapter,
+            format,
+            surface_config,
+            present_mode,
+            atlas,
+        )
+        .await?;
+        if let Some(ref surf) = renderer.surface {
+            surf.configure(&renderer.device, &renderer.surface_config);
+        }
+        Ok(renderer)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn new_headless(width: u32, height: u32, atlas: &TextureAtlas) -> anyhow::Result<Self> {
         let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
             backends: preferred_wgpu_backends(),
@@ -465,7 +564,7 @@ impl WgpuRenderer {
             desired_maximum_frame_latency: 2,
         };
 
-        let mut renderer = Self::init_core(
+        let mut renderer = pollster::block_on(Self::init_core_async(
             instance,
             None,
             adapter,
@@ -473,13 +572,13 @@ impl WgpuRenderer {
             surface_config,
             wgpu::PresentMode::Immediate,
             atlas,
-        )?;
+        ))?;
         let (tex, view) = Self::create_color_target(&renderer.device, format, width, height);
         renderer.offscreen_color = Some((tex, view));
         Ok(renderer)
     }
 
-    fn init_core(
+    async fn init_core_async(
         instance: wgpu::Instance,
         surface: Option<wgpu::Surface<'static>>,
         adapter: wgpu::Adapter,
@@ -490,18 +589,34 @@ impl WgpuRenderer {
     ) -> anyhow::Result<Self> {
         let adapter_name = adapter.get_info().name.clone();
         let adapter_limits = adapter.limits();
+        #[cfg(target_arch = "wasm32")]
+        let mut limits = if adapter.get_info().backend == wgpu::Backend::Gl {
+            wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter_limits.clone())
+        } else {
+            wgpu::Limits::default()
+        };
+        #[cfg(not(target_arch = "wasm32"))]
         let mut limits = wgpu::Limits::default();
-        limits.max_texture_array_layers = adapter_limits.max_texture_array_layers.min(2048).max(256);
+        #[cfg(target_arch = "wasm32")]
+        {
+            limits.max_texture_array_layers = adapter_limits.max_texture_array_layers.min(2048);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            limits.max_texture_array_layers = adapter_limits.max_texture_array_layers.min(2048).max(256);
+        }
 
-        let (device, queue) = pollster::block_on(adapter.request_device(
-            &wgpu::DeviceDescriptor {
-                label: Some("Cubex-RS GPU Device"),
-                required_features: wgpu::Features::empty(),
-                required_limits: limits,
-                memory_hints: wgpu::MemoryHints::Performance,
-            },
-            None,
-        ))?;
+        let (device, queue) = adapter
+            .request_device(
+                &wgpu::DeviceDescriptor {
+                    label: Some("Cubex-RS GPU Device"),
+                    required_features: wgpu::Features::empty(),
+                    required_limits: limits,
+                    memory_hints: wgpu::MemoryHints::Performance,
+                },
+                None,
+            )
+            .await?;
 
         let depth_view = Self::create_depth_target(&device, surface_config.width, surface_config.height);
 
@@ -803,6 +918,14 @@ impl WgpuRenderer {
         let (hdr_opaque_pipeline, hdr_trans_pipeline, hdr_crack_pipeline, hdr_line_pipeline) =
             build_voxel_pipelines(hdr_format, "Hdr");
 
+        #[cfg(target_arch = "wasm32")]
+        let fake_frame = if adapter.get_info().backend == wgpu::Backend::Gl {
+            None
+        } else {
+            Some(FakeFramePass::new(&device, format))
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        let fake_frame = Some(FakeFramePass::new(&device, format));
         let egui_renderer = egui_wgpu::Renderer::new(&device, format, None, 1, false);
         let crown_palette_img = carter_hair_palette_image();
         let crown_palette_tex_bg = Self::upload_single_layer_bind_group(
@@ -841,9 +964,18 @@ impl WgpuRenderer {
             shadow,
             bloom,
             bloom_targets: None,
+            fake_frame,
+            fake_frame_targets: None,
+            optimus_cfg: OptimusFrameConfig::default(),
+            prev_vp_matrix: None,
+            curr_vp_matrix: None,
+            last_cam_pos: None,
+            interp_toggle: false,
+            last_frame_interpolated: false,
             egui_renderer,
             chunk_meshes: HashMap::new(),
             nether_chunk_meshes: HashMap::new(),
+            end_chunk_meshes: HashMap::new(),
             selection_vb: None,
             selection_vert_count: 0,
             last_selection_boxes: Vec::new(),
@@ -854,6 +986,7 @@ impl WgpuRenderer {
             last_crack_boxes: Vec::new(),
             particles: ParticleSystem::new(),
             nether_particles: ParticleSystem::new(),
+            end_particles: ParticleSystem::new(),
             viewmodel: ViewmodelState::new(),
             show_viewmodel: false,
             viewmodel_mesh: None,
@@ -888,8 +1021,13 @@ impl WgpuRenderer {
             entity_tex_cache: HashMap::new(),
             entity_draw_batches: Vec::new(),
             nether_entity_draw_batches: Vec::new(),
+            end_entity_draw_batches: Vec::new(),
             laser_vb: None,
             laser_vert_count: 0,
+            nether_laser_vb: None,
+            nether_laser_vert_count: 0,
+            end_laser_vb: None,
+            end_laser_vert_count: 0,
             stream_target: None,
             stream_readback_buf: None,
             last_draw_calls: 0,
@@ -1052,7 +1190,8 @@ impl WgpuRenderer {
         quality: AnisotropyQuality,
     ) -> (wgpu::TextureView, wgpu::BindGroup) {
         let (w, h, layers, mips, per_mip_bytes) = atlas.pack_mipmapped_rgba_bytes();
-        let layers = layers.max(1);
+        let max_layers = device.limits().max_texture_array_layers.max(1);
+        let layers = layers.max(1).min(max_layers);
         let mips = mips.max(1);
 
         let tex = device.create_texture(&wgpu::TextureDescriptor {
@@ -1073,6 +1212,12 @@ impl WgpuRenderer {
         for (m_idx, mip_bytes) in per_mip_bytes.iter().enumerate() {
             let mw = (w >> m_idx).max(1);
             let mh = (h >> m_idx).max(1);
+            let expected_len = (mw as usize) * (mh as usize) * (layers as usize) * 4;
+            let mip_slice = if mip_bytes.len() > expected_len {
+                &mip_bytes[..expected_len]
+            } else {
+                mip_bytes.as_slice()
+            };
             queue.write_texture(
                 wgpu::TexelCopyTextureInfo {
                     texture: &tex,
@@ -1080,7 +1225,7 @@ impl WgpuRenderer {
                     origin: wgpu::Origin3d::ZERO,
                     aspect: wgpu::TextureAspect::All,
                 },
-                mip_bytes,
+                mip_slice,
                 wgpu::TexelCopyBufferLayout {
                     offset: 0,
                     bytes_per_row: Some(4 * mw),
@@ -1279,6 +1424,85 @@ impl WgpuRenderer {
         }
         self.depth_view = Self::create_depth_target(&self.device, w, h);
         self.bloom_targets = None;
+        self.fake_frame_targets = None;
+        self.invalidate_fake_frame_history();
+    }
+
+    pub fn adapter_info(&self) -> wgpu::AdapterInfo {
+        self.adapter.get_info()
+    }
+
+    pub fn set_optimus_config(&mut self, cfg: OptimusFrameConfig) {
+        let prev_scale = self.optimus_cfg.render_scale;
+        let prev_ff = self.optimus_cfg.fake_frame_active;
+        let shadow_sz = cfg.shadow_map_size;
+        self.optimus_cfg = cfg;
+        if shadow_sz != self.shadow.map_size {
+            self.shadow.resize(&self.device, shadow_sz);
+        }
+        if !self.optimus_cfg.fake_frame_active
+            || (prev_scale - self.optimus_cfg.render_scale).abs() > 0.01
+            || prev_ff != self.optimus_cfg.fake_frame_active
+        {
+            self.invalidate_fake_frame_history();
+        }
+    }
+
+    pub fn invalidate_fake_frame_history(&mut self) {
+        self.prev_vp_matrix = None;
+        self.curr_vp_matrix = None;
+        self.last_cam_pos = None;
+        self.interp_toggle = false;
+    }
+
+    pub fn last_frame_was_interpolated(&self) -> bool {
+        self.last_frame_interpolated
+    }
+
+    pub fn vram_chunk_bytes(&self) -> usize {
+        self.chunk_meshes
+            .values()
+            .chain(self.nether_chunk_meshes.values())
+            .chain(self.end_chunk_meshes.values())
+            .map(|m| m.vram_bytes)
+            .sum()
+    }
+
+    pub fn evict_chunks_for_vram_budget(
+        &mut self,
+        dim: DimensionId,
+        cam_pos: Vec3,
+        budget_bytes: usize,
+    ) -> Vec<IVec3> {
+        let mut total = self.vram_chunk_bytes();
+        if budget_bytes == 0 || total <= budget_bytes {
+            return Vec::new();
+        }
+        let map = match dim {
+            DimensionId::Overworld => &mut self.chunk_meshes,
+            DimensionId::Nether => &mut self.nether_chunk_meshes,
+            DimensionId::End => &mut self.end_chunk_meshes,
+        };
+        let mut ranked: Vec<(IVec3, f32, usize)> = map
+            .iter()
+            .map(|(&pos, m)| {
+                let center = (pos * 16).as_vec3() + Vec3::splat(8.0);
+                (pos, center.distance_squared(cam_pos), m.vram_bytes)
+            })
+            .collect();
+        ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let keep_near_sq = 64.0f32 * 64.0f32;
+        let mut evicted = Vec::new();
+        for (pos, dist_sq, bytes) in ranked {
+            if total <= budget_bytes || dist_sq <= keep_near_sq {
+                break;
+            }
+            if map.remove(&pos).is_some() {
+                total = total.saturating_sub(bytes);
+                evicted.push(pos);
+            }
+        }
+        evicted
     }
 
     pub fn bloom_targets_allocated(&self) -> bool {
@@ -1337,6 +1561,11 @@ impl WgpuRenderer {
             None
         };
 
+        let vram_bytes = mesh.opaque_verts.len() * std::mem::size_of::<VoxelVertex>()
+            + mesh.opaque_indices.len() * std::mem::size_of::<u32>()
+            + mesh.trans_verts.len() * std::mem::size_of::<VoxelVertex>()
+            + mesh.trans_indices.len() * std::mem::size_of::<u32>();
+
         GpuChunkMesh {
             chunk_pos: mesh.chunk_pos,
             opaque_vb,
@@ -1345,6 +1574,8 @@ impl WgpuRenderer {
             trans_vb,
             trans_ib,
             trans_index_count: mesh.trans_indices.len() as u32,
+            opaque_full_chunk: mesh.opaque_full_chunk,
+            vram_bytes,
         }
     }
 
@@ -1356,10 +1587,16 @@ impl WgpuRenderer {
     pub fn upload_chunk_mesh_for_dimension(&mut self, mesh: ChunkMeshData, dim: DimensionId) {
         let cpos = mesh.chunk_pos;
         let gpu_mesh = self.build_gpu_chunk_mesh(mesh);
-        if dim.is_nether() {
-            self.nether_chunk_meshes.insert(cpos, gpu_mesh);
-        } else {
-            self.chunk_meshes.insert(cpos, gpu_mesh);
+        match dim {
+            DimensionId::Overworld => {
+                self.chunk_meshes.insert(cpos, gpu_mesh);
+            }
+            DimensionId::Nether => {
+                self.nether_chunk_meshes.insert(cpos, gpu_mesh);
+            }
+            DimensionId::End => {
+                self.end_chunk_meshes.insert(cpos, gpu_mesh);
+            }
         }
     }
 
@@ -1421,10 +1658,10 @@ impl WgpuRenderer {
         centers: &[(i32, i32)],
         keep_radius: i32,
     ) -> usize {
-        let map = if dim.is_nether() {
-            &mut self.nether_chunk_meshes
-        } else {
-            &mut self.chunk_meshes
+        let map = match dim {
+            DimensionId::Overworld => &mut self.chunk_meshes,
+            DimensionId::Nether => &mut self.nether_chunk_meshes,
+            DimensionId::End => &mut self.end_chunk_meshes,
         };
         if centers.is_empty() {
             let cleared = map.len();
@@ -1441,10 +1678,10 @@ impl WgpuRenderer {
     }
 
     pub fn particles_for_mut(&mut self, dim: DimensionId) -> &mut ParticleSystem {
-        if dim.is_nether() {
-            &mut self.nether_particles
-        } else {
-            &mut self.particles
+        match dim {
+            DimensionId::Overworld => &mut self.particles,
+            DimensionId::Nether => &mut self.nether_particles,
+            DimensionId::End => &mut self.end_particles,
         }
     }
 
@@ -2134,6 +2371,7 @@ impl WgpuRenderer {
                 .entry(snap.name.clone())
                 .or_insert_with(RemotePlayerRenderSlot::new);
             entry.world_pos = snap.pos;
+            entry.dimension = snap.dimension;
             let held_key = snap
                 .held_item
                 .as_deref()
@@ -2365,31 +2603,59 @@ impl WgpuRenderer {
         self.nether_entity_draw_batches = self.build_entity_batches(entities, registries, atlas);
     }
 
-    /// Upload world-space charging laser beams for Overworld Ocean Monument Guardians.
+    /// Build batched articulated 3D voxel meshes and cache textures for End world entities.
+    pub fn update_end_entities(
+        &mut self,
+        entities: &[EntityRenderSnapshot],
+        registries: &EngineRegistries,
+        atlas: &TextureAtlas,
+    ) {
+        self.end_entity_draw_batches = self.build_entity_batches(entities, registries, atlas);
+    }
+
+    /// Upload world-space charging laser beams / boss tether beams for Overworld.
     pub fn update_guardian_lasers(&mut self, beams: &[crate::world::GuardianLaserBeam]) {
+        self.update_dimension_beams(DimensionId::Overworld, beams);
+    }
+
+    /// Upload world-space beams (Guardian lasers, Colossus beams, End Crystal healing tethers) for `dim`.
+    pub fn update_dimension_beams(
+        &mut self,
+        dim: DimensionId,
+        beams: &[crate::world::GuardianLaserBeam],
+    ) {
+        let (vb_slot, cnt_slot) = match dim {
+            DimensionId::Overworld => (&mut self.laser_vb, &mut self.laser_vert_count),
+            DimensionId::Nether => (&mut self.nether_laser_vb, &mut self.nether_laser_vert_count),
+            DimensionId::End => (&mut self.end_laser_vb, &mut self.end_laser_vert_count),
+        };
         if beams.is_empty() {
-            self.laser_vert_count = 0;
+            *cnt_slot = 0;
             return;
         }
         let mut verts: Vec<LineVertex> = Vec::with_capacity(beams.len() * 10);
         for b in beams {
-            let p = b.progress.clamp(0.0, 1.0);
-            let col = if p < 0.5 {
-                let t = p * 2.0;
-                [
-                    0.25 + (1.0 - 0.25) * t,
-                    0.95 + (0.92 - 0.95) * t,
-                    1.0 + (0.25 - 1.0) * t,
-                    0.95,
-                ]
+            let col = if let Some([r, g, bl]) = b.color_rgb {
+                [r, g, bl, 0.96]
             } else {
-                let t = (p - 0.5) * 2.0;
-                [
-                    1.0,
-                    0.92 + (0.22 - 0.92) * t,
-                    0.25 + (0.88 - 0.25) * t,
-                    1.0,
-                ]
+                let p = b.progress.clamp(0.0, 1.0);
+                if p < 0.5 {
+                    let t = p * 2.0;
+                    [
+                        0.25 + (1.0 - 0.25) * t,
+                        0.95 + (0.92 - 0.95) * t,
+                        1.0 + (0.25 - 1.0) * t,
+                        0.95,
+                    ]
+                } else {
+                    let t = (p - 0.5) * 2.0;
+                    [
+                        1.0,
+                        0.92 + (0.22 - 0.92) * t,
+                        0.25 + (0.88 - 0.25) * t,
+                        1.0,
+                    ]
+                }
             };
             let offsets = [
                 Vec3::ZERO,
@@ -2409,11 +2675,11 @@ impl WgpuRenderer {
                 });
             }
         }
-        self.laser_vert_count = verts.len() as u32;
-        self.laser_vb = Some(
+        *cnt_slot = verts.len() as u32;
+        *vb_slot = Some(
             self.device
                 .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("GuardianLaserVB"),
+                    label: Some("DimensionBeamVB"),
                     contents: bytemuck::cast_slice(&verts),
                     usage: wgpu::BufferUsages::VERTEX,
                 }),
@@ -2817,7 +3083,7 @@ impl WgpuRenderer {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("OffscreenCaptureEncoder"),
             });
-        if !cam.dimension.is_nether() {
+        if cam.dimension == DimensionId::Overworld {
             self.update_and_encode_shadows(&mut encoder, cam.cam_pos, time_of_day, settings);
         }
 
@@ -2827,11 +3093,12 @@ impl WgpuRenderer {
             let (_, ref target_view, ref target_depth, _, _) =
                 *self.stream_target.as_ref().unwrap();
             let part_buf = if egui_ctx.is_some() {
-                if cam.dimension.is_nether() {
-                    self.build_particle_buffers_from(&self.nether_particles, cam.cam_pos)
-                } else {
-                    self.build_particle_buffers_from(&self.particles, cam.cam_pos)
-                }
+                let psys = match cam.dimension {
+                    DimensionId::Overworld => &self.particles,
+                    DimensionId::Nether => &self.nether_particles,
+                    DimensionId::End => &self.end_particles,
+                };
+                self.build_particle_buffers_from(psys, cam.cam_pos)
             } else {
                 None
             };
@@ -2848,6 +3115,7 @@ impl WgpuRenderer {
                 fog_dist,
                 part_buf.as_ref(),
                 false,
+                true,
                 &mut vis,
                 &mut draws,
             );
@@ -2961,11 +3229,10 @@ impl WgpuRenderer {
         settings: &EngineSettings,
         bloom_hdr_active: bool,
     ) {
-        let is_nether = cam.dimension.is_nether();
-        let palette = if is_nether {
-            compute_nether_sky_palette()
-        } else {
-            compute_sky_palette(time_of_day)
+        let palette = match cam.dimension {
+            DimensionId::Overworld => compute_sky_palette(time_of_day),
+            DimensionId::Nether => compute_nether_sky_palette(),
+            DimensionId::End => compute_end_sky_palette(),
         };
         let aspect_sky = palette.horizon;
         let fog_dist = self.effective_fog_dist(settings);
@@ -2999,13 +3266,13 @@ impl WgpuRenderer {
         let wind_flag = if settings.wind_swaying_foliage { 1.0 } else { 0.0 };
         let bloom_flag = if bloom_hdr_active { 1.0 } else { 0.0 };
         let water_flag = if settings.waving_water { 1.0 } else { 0.0 };
-        let cloud_oct = if is_nether {
-            0.0
-        } else {
+        let cloud_oct = if cam.dimension == DimensionId::Overworld {
             settings.cloud_octaves() as f32
+        } else {
+            0.0
         };
         let proc_sky_flag = if settings.procedural_sky_clouds { 1.0 } else { 0.0 };
-        let dim_w = if is_nether { 1.0 } else { 0.0 };
+        let dim_w = cam.dimension.to_u8() as f32;
         let uniform = CameraUniform {
             view_proj: cam.view_proj.to_cols_array_2d(),
             camera_pos: [cam.cam_pos.x, cam.cam_pos.y, cam.cam_pos.z, dim_w],
@@ -3013,7 +3280,7 @@ impl WgpuRenderer {
             fog_color_dist: [aspect_sky[0], aspect_sky[1], aspect_sky[2], fog_dist],
             flags: [
                 if settings.smooth_lighting { 1.0 } else { 0.0 },
-                if settings.dynamic_shadows && !is_nether {
+                if settings.dynamic_shadows && cam.dimension == DimensionId::Overworld {
                     1.0
                 } else {
                     0.0
@@ -3034,16 +3301,53 @@ impl WgpuRenderer {
         let cam_buffers = &self.viewport_cams[cam_buf_idx.min(3)];
         self.queue
             .write_buffer(&cam_buffers.camera_buffer, 0, bytemuck::bytes_of(&uniform));
-        let sky_uniform = SkyUniform::from_camera_for_dimension(
+        let sky_uniform = SkyUniform::from_camera_for_dim(
             cam.view_proj,
             time_of_day,
             elapsed_sec,
             settings,
             bloom_hdr_active,
-            is_nether,
+            cam.dimension,
         );
         self.queue
             .write_buffer(&cam_buffers.sky_buffer, 0, bytemuck::bytes_of(&sky_uniform));
+
+        self.write_viewmodel_uniform(cam_buf_idx, cam, time_of_day, settings, bloom_hdr_active);
+    }
+
+    fn write_viewmodel_uniform(
+        &self,
+        cam_buf_idx: usize,
+        cam: &ViewportCamera,
+        time_of_day: f32,
+        settings: &EngineSettings,
+        bloom_hdr_active: bool,
+    ) {
+        let palette = match cam.dimension {
+            DimensionId::Overworld => compute_sky_palette(time_of_day),
+            DimensionId::Nether => compute_nether_sky_palette(),
+            DimensionId::End => compute_end_sky_palette(),
+        };
+        let aspect_sky = palette.horizon;
+        let sun_dir = palette.sun_dir;
+        let elapsed_sec = self.start_time.elapsed().as_secs_f32();
+        let peer_opt = if cam.player_slot >= 1 {
+            self.peers.get(cam.player_slot - 1)
+        } else {
+            None
+        };
+        let slot_intensity = peer_opt
+            .map(|p| p.hand_light_intensity)
+            .unwrap_or(self.hand_light_intensity);
+        let hand_intensity = if settings.handheld_torch_light {
+            slot_intensity
+        } else {
+            0.0
+        };
+        let warm_flag = if settings.warm_sun_and_atmosphere { 1.0 } else { 0.0 };
+        let bloom_flag = if bloom_hdr_active { 1.0 } else { 0.0 };
+        let dim_w = cam.dimension.to_u8() as f32;
+        let cam_buffers = &self.viewport_cams[cam_buf_idx.min(3)];
 
         let (show_vm, vm_count, vm_mesh_opt, vm_mat_opt) = if let Some(peer) = peer_opt {
             (
@@ -3200,6 +3504,7 @@ impl WgpuRenderer {
         fog_dist: f32,
         particle_buffers: Option<&(wgpu::Buffer, wgpu::Buffer, u32)>,
         use_hdr_pipelines: bool,
+        include_viewmodel: bool,
         out_visible: &mut u32,
         out_draws: &mut u32,
     ) {
@@ -3226,30 +3531,52 @@ impl WgpuRenderer {
         let frustum = Frustum::from_view_proj(cam.view_proj);
         let max_dist_sq = (fog_dist + 24.0).powi(2);
 
-        let chunk_map = if cam.dimension.is_nether() {
-            &self.nether_chunk_meshes
-        } else {
-            &self.chunk_meshes
+        let chunk_map = match cam.dimension {
+            DimensionId::Overworld => &self.chunk_meshes,
+            DimensionId::Nether => &self.nether_chunk_meshes,
+            DimensionId::End => &self.end_chunk_meshes,
         };
+        let cam_chunk = (cam.cam_pos / 16.0).floor().as_ivec3();
+        let cpu_assist = self.optimus_cfg.cpu_assist_active;
         let mut visible: Vec<&GpuChunkMesh> = Vec::with_capacity(chunk_map.len());
         for m in chunk_map.values() {
             let min = (m.chunk_pos * 16).as_vec3();
             let max = min + Vec3::splat(16.0);
             let center = min + Vec3::splat(8.0);
             if center.distance_squared(cam.cam_pos) <= max_dist_sq && frustum.intersects_aabb(min, max) {
+                if cpu_assist
+                    && is_chunk_occluded_by_solid_neighbors(m.chunk_pos, cam_chunk, |pos| {
+                        chunk_map.get(&pos).map(|n| n.opaque_full_chunk).unwrap_or(false)
+                    })
+                {
+                    continue;
+                }
                 visible.push(m);
             }
         }
         *out_visible += visible.len() as u32;
 
-        let vx = cam.viewport_px[0].min(target_w.saturating_sub(1));
-        let vy = cam.viewport_px[1].min(target_h.saturating_sub(1));
-        let vw = cam.viewport_px[2].clamp(1, (target_w - vx).max(1));
-        let vh = cam.viewport_px[3].clamp(1, (target_h - vy).max(1));
+        let (vx, vy, vw, vh) = if target_w == self.surface_config.width.max(1)
+            && target_h == self.surface_config.height.max(1)
+        {
+            let vx = cam.viewport_px[0].min(target_w.saturating_sub(1));
+            let vy = cam.viewport_px[1].min(target_h.saturating_sub(1));
+            let vw = cam.viewport_px[2].clamp(1, (target_w - vx).max(1));
+            let vh = cam.viewport_px[3].clamp(1, (target_h - vy).max(1));
+            (vx, vy, vw, vh)
+        } else {
+            let rx = target_w as f32 / self.surface_config.width.max(1) as f32;
+            let ry = target_h as f32 / self.surface_config.height.max(1) as f32;
+            let vx = ((cam.viewport_px[0] as f32 * rx).floor() as u32).min(target_w.saturating_sub(1));
+            let vy = ((cam.viewport_px[1] as f32 * ry).floor() as u32).min(target_h.saturating_sub(1));
+            let vw = ((cam.viewport_px[2] as f32 * rx).ceil() as u32).clamp(1, (target_w - vx).max(1));
+            let vh = ((cam.viewport_px[3] as f32 * ry).ceil() as u32).clamp(1, (target_h - vy).max(1));
+            (vx, vy, vw, vh)
+        };
 
         let cam_buffers = &self.viewport_cams[cam_buf_idx.min(3)];
         let cam_bg = &cam_buffers.camera_bind_group;
-        let vm_bg = &cam_buffers.viewmodel_cam_bind_group;
+        let _vm_bg = &cam_buffers.viewmodel_cam_bind_group;
         let peer_opt = if cam.player_slot >= 1 {
             self.peers.get(cam.player_slot - 1)
         } else {
@@ -3339,29 +3666,31 @@ impl WgpuRenderer {
                     );
                 }
             }
-            if !cam.dimension.is_nether() {
-                // Draw all connected remote LAN players
-                for remote in self.remote_players.values() {
-                    self.draw_player_mesh_buffers(
-                        &mut rpass,
-                        opaque_pipe,
-                        cam_bg,
-                        self.skin_bind_group_for(&remote.model.skin_id),
-                        &remote.body_buffers,
-                        &remote.crown_buffers,
-                        &remote.held_buffers,
-                        remote.held_uses_atlas,
-                        remote.held_tex_bg.as_ref(),
-                        &mut draw_calls,
-                    );
-                }
+            // Draw all connected remote players currently in this dimension
+            for remote in self
+                .remote_players
+                .values()
+                .filter(|r| r.dimension == cam.dimension)
+            {
+                self.draw_player_mesh_buffers(
+                    &mut rpass,
+                    opaque_pipe,
+                    cam_bg,
+                    self.skin_bind_group_for(&remote.model.skin_id),
+                    &remote.body_buffers,
+                    &remote.crown_buffers,
+                    &remote.held_buffers,
+                    remote.held_uses_atlas,
+                    remote.held_tex_bg.as_ref(),
+                    &mut draw_calls,
+                );
             }
 
             // Draw active 3D LuaEntity / NativeMob / Projectile batches for this dimension
-            let entity_batches = if cam.dimension.is_nether() {
-                &self.nether_entity_draw_batches
-            } else {
-                &self.entity_draw_batches
+            let entity_batches = match cam.dimension {
+                DimensionId::Overworld => &self.entity_draw_batches,
+                DimensionId::Nether => &self.nether_entity_draw_batches,
+                DimensionId::End => &self.end_entity_draw_batches,
             };
             for (tex_key, bufs) in entity_batches {
                 if bufs.index_count == 0 {
@@ -3416,7 +3745,19 @@ impl WgpuRenderer {
             rpass.set_pipeline(trans_pipe);
             rpass.set_bind_group(1, &self.tex_bind_group, &[]);
             rpass.set_bind_group(2, &self.shadow.sample_bg, &[]);
+            let trans_lod_max_sq = if self.optimus_cfg.lod_start_chunks > 0 {
+                let d = (self.optimus_cfg.lod_start_chunks as f32 + 2.0) * 16.0;
+                d * d
+            } else {
+                f32::MAX
+            };
             for m in &visible {
+                if self.optimus_cfg.lod_start_chunks > 0 {
+                    let center = (m.chunk_pos * 16).as_vec3() + Vec3::splat(8.0);
+                    if center.distance_squared(cam.cam_pos) > trans_lod_max_sq {
+                        continue;
+                    }
+                }
                 if let (Some(ref vb), Some(ref ib)) = (&m.trans_vb, &m.trans_ib) {
                     if m.trans_index_count > 0 {
                         rpass.set_vertex_buffer(0, vb.slice(..));
@@ -3450,17 +3791,19 @@ impl WgpuRenderer {
                     );
                 }
             }
-            if !cam.dimension.is_nether() {
-                for remote in self.remote_players.values() {
-                    self.draw_player_overlay_buffers(
-                        &mut rpass,
-                        trans_pipe,
-                        cam_bg,
-                        self.skin_bind_group_for(&remote.model.skin_id),
-                        &remote.overlay_buffers,
-                        &mut draw_calls,
-                    );
-                }
+            for remote in self
+                .remote_players
+                .values()
+                .filter(|r| r.dimension == cam.dimension)
+            {
+                self.draw_player_overlay_buffers(
+                    &mut rpass,
+                    trans_pipe,
+                    cam_bg,
+                    self.skin_bind_group_for(&remote.model.skin_id),
+                    &remote.overlay_buffers,
+                    &mut draw_calls,
+                );
             }
             rpass.set_bind_group(1, &self.tex_bind_group, &[]);
 
@@ -3478,17 +3821,83 @@ impl WgpuRenderer {
                     draw_calls += 1;
                 }
             }
-            if !cam.dimension.is_nether() && self.laser_vert_count > 0 {
-                if let Some(ref lvb) = self.laser_vb {
+            let (dim_lvb, dim_lcnt) = match cam.dimension {
+                DimensionId::Overworld => (&self.laser_vb, self.laser_vert_count),
+                DimensionId::Nether => (&self.nether_laser_vb, self.nether_laser_vert_count),
+                DimensionId::End => (&self.end_laser_vb, self.end_laser_vert_count),
+            };
+            if dim_lcnt > 0 {
+                if let Some(ref lvb) = dim_lvb {
                     rpass.set_pipeline(line_pipe);
                     rpass.set_bind_group(0, cam_bg, &[]);
                     rpass.set_vertex_buffer(0, lvb.slice(..));
-                    rpass.draw(0..self.laser_vert_count, 0..1);
+                    rpass.draw(0..dim_lcnt, 0..1);
                     draw_calls += 1;
                 }
             }
         }
 
+        *out_draws += draw_calls;
+        if include_viewmodel {
+            self.encode_viewmodel_overlay_pass(
+                encoder,
+                target_view,
+                target_depth_view,
+                target_w,
+                target_h,
+                cam_buf_idx,
+                cam,
+                use_hdr_pipelines,
+                out_draws,
+            );
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn encode_viewmodel_overlay_pass(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        target_view: &wgpu::TextureView,
+        target_depth_view: &wgpu::TextureView,
+        target_w: u32,
+        target_h: u32,
+        cam_buf_idx: usize,
+        cam: &ViewportCamera,
+        use_hdr_pipelines: bool,
+        out_draws: &mut u32,
+    ) {
+        let opaque_pipe = if use_hdr_pipelines {
+            &self.hdr_opaque_pipeline
+        } else {
+            &self.opaque_pipeline
+        };
+        let (vx, vy, vw, vh) = if target_w == self.surface_config.width.max(1)
+            && target_h == self.surface_config.height.max(1)
+        {
+            let vx = cam.viewport_px[0].min(target_w.saturating_sub(1));
+            let vy = cam.viewport_px[1].min(target_h.saturating_sub(1));
+            let vw = cam.viewport_px[2].clamp(1, target_w.saturating_sub(vx));
+            let vh = cam.viewport_px[3].clamp(1, target_h.saturating_sub(vy));
+            (vx, vy, vw, vh)
+        } else {
+            let sx = target_w as f32 / self.surface_config.width.max(1) as f32;
+            let sy = target_h as f32 / self.surface_config.height.max(1) as f32;
+            let vx = ((cam.viewport_px[0] as f32 * sx).round() as u32)
+                .min(target_w.saturating_sub(1));
+            let vy = ((cam.viewport_px[1] as f32 * sy).round() as u32)
+                .min(target_h.saturating_sub(1));
+            let vw = ((cam.viewport_px[2] as f32 * sx).round() as u32)
+                .clamp(1, target_w.saturating_sub(vx));
+            let vh = ((cam.viewport_px[3] as f32 * sy).round() as u32)
+                .clamp(1, target_h.saturating_sub(vy));
+            (vx, vy, vw, vh)
+        };
+        let peer_opt = if cam.player_slot >= 1 {
+            self.peers.get(cam.player_slot - 1)
+        } else {
+            None
+        };
+        let vm_bg = &self.viewport_cams[cam_buf_idx.min(3)].viewmodel_cam_bind_group;
         let (show_vm, vm_cnt, vm_vb, vm_ib, vm_atlas, vm_tbg) = if let Some(peer) = peer_opt {
             (
                 cam.draw_viewmodel && peer.show_viewmodel,
@@ -3547,10 +3956,9 @@ impl WgpuRenderer {
                 vpass.set_vertex_buffer(0, vb.slice(..));
                 vpass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
                 vpass.draw_indexed(0..vm_cnt, 0, 0..1);
-                draw_calls += 1;
+                *out_draws += 1;
             }
         }
-        *out_draws += draw_calls;
     }
 
     fn build_particle_buffers_from(
@@ -3725,18 +4133,8 @@ impl WgpuRenderer {
     ) -> anyhow::Result<()> {
         let w = self.surface_config.width.max(1);
         let h = self.surface_config.height.max(1);
-        let use_bloom = settings.bloom_glow && !viewports.is_empty();
-        for (idx, cam) in viewports.iter().take(4).enumerate() {
-            self.write_viewport_uniforms(idx, cam, time_of_day, settings, use_bloom);
-        }
-        let ow_particles = viewports
-            .iter()
-            .find(|c| !c.dimension.is_nether())
-            .and_then(|c| self.build_particle_buffers_from(&self.particles, c.cam_pos));
-        let nether_particles = viewports
-            .iter()
-            .find(|c| c.dimension.is_nether())
-            .and_then(|c| self.build_particle_buffers_from(&self.nether_particles, c.cam_pos));
+        let use_bloom =
+            settings.bloom_glow && !viewports.is_empty() && self.fake_frame.is_some();
 
         let surface_tex = if let Some(ref surf) = self.surface {
             match surf.get_current_texture() {
@@ -3752,6 +4150,87 @@ impl WgpuRenderer {
             None
         };
 
+        if surface_tex.is_none() && self.offscreen_color.is_none() {
+            return Ok(());
+        }
+
+        let use_optimus_rt = self.fake_frame.is_some()
+            && !viewports.is_empty()
+            && ((self.optimus_cfg.render_scale - 1.0).abs() > 0.01
+                || self.optimus_cfg.fake_frame_active);
+        let max_dim = self.device.limits().max_texture_dimension_2d.min(8192);
+        let scale = self.optimus_cfg.render_scale.clamp(0.5, 1.5);
+        let rw = ((w as f32 * scale).round() as u32).clamp(128, max_dim);
+        let rh = ((h as f32 * scale).round() as u32).clamp(128, max_dim);
+
+        let mut render_real_3d = true;
+        let mut copy_curr_to_prev_before_3d = false;
+        let mut copy_curr_to_prev_after_3d = false;
+        let mut present_mode = 0.0f32;
+        let mut ff_curr_vp = Mat4::IDENTITY;
+        let mut ff_prev_vp = Mat4::IDENTITY;
+
+        if viewports.is_empty() {
+            self.bloom_targets = None;
+            self.fake_frame_targets = None;
+            self.invalidate_fake_frame_history();
+            self.last_frame_interpolated = false;
+        } else if use_optimus_rt {
+            let prev_valid = self.prev_vp_matrix.is_some() && self.curr_vp_matrix.is_some();
+            let (_, recreated) = self.fake_frame.as_ref().unwrap().ensure_targets(
+                &self.device,
+                &mut self.fake_frame_targets,
+                rw,
+                rh,
+            );
+            let can_reproject = self.optimus_cfg.fake_frame_active && viewports.len() == 1;
+            let jump_too_large = can_reproject
+                && self
+                    .last_cam_pos
+                    .map(|p| p.distance_squared(viewports[0].cam_pos) > 256.0)
+                    .unwrap_or(true);
+            let history_ok = can_reproject && !recreated && prev_valid && !jump_too_large;
+
+            if !can_reproject {
+                self.invalidate_fake_frame_history();
+                self.last_frame_interpolated = false;
+                render_real_3d = true;
+                present_mode = 0.0;
+            } else if !history_ok {
+                let vp0 = viewports[0].view_proj;
+                self.prev_vp_matrix = Some(vp0);
+                self.curr_vp_matrix = Some(vp0);
+                self.last_cam_pos = Some(viewports[0].cam_pos);
+                self.interp_toggle = true;
+                self.last_frame_interpolated = false;
+                render_real_3d = true;
+                copy_curr_to_prev_after_3d = true;
+                present_mode = 0.0;
+            } else if !self.interp_toggle {
+                let vp0 = viewports[0].view_proj;
+                let old_curr = self.curr_vp_matrix.unwrap_or(vp0);
+                self.prev_vp_matrix = Some(old_curr);
+                self.curr_vp_matrix = Some(vp0);
+                self.last_cam_pos = Some(viewports[0].cam_pos);
+                self.interp_toggle = true;
+                self.last_frame_interpolated = false;
+                copy_curr_to_prev_before_3d = true;
+                render_real_3d = true;
+                present_mode = -1.0;
+            } else {
+                ff_curr_vp = self.curr_vp_matrix.unwrap();
+                ff_prev_vp = self.prev_vp_matrix.unwrap();
+                self.interp_toggle = false;
+                self.last_frame_interpolated = true;
+                render_real_3d = false;
+                present_mode = 1.0;
+            }
+        } else {
+            self.fake_frame_targets = None;
+            self.invalidate_fake_frame_history();
+            self.last_frame_interpolated = false;
+        }
+
         let target_view_owned;
         let target_view = if let Some(ref st) = surface_tex {
             target_view_owned = st.texture.create_view(&wgpu::TextureViewDescriptor::default());
@@ -3765,9 +4244,6 @@ impl WgpuRenderer {
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("CubexMultiViewportEncoder"),
         });
-        if let Some(first_ow) = viewports.iter().find(|c| !c.dimension.is_nether()) {
-            self.update_and_encode_shadows(&mut encoder, first_ow.cam_pos, time_of_day, settings);
-        }
 
         let clear_dim = viewports
             .first()
@@ -3779,7 +4255,6 @@ impl WgpuRenderer {
         let mut draws = 0u32;
 
         if viewports.is_empty() {
-            self.bloom_targets = None;
             let _ = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("CubexClearPass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -3799,48 +4274,123 @@ impl WgpuRenderer {
                 timestamp_writes: None,
                 occlusion_query_set: None,
             });
-        } else if use_bloom {
-            self.bloom
-                .ensure_targets(&self.device, &mut self.bloom_targets, w, h);
-            let scene_view = &self.bloom_targets.as_ref().unwrap().scene_view;
-            for (idx, cam) in viewports.iter().take(4).enumerate() {
-                let vp_sky = sky_color_for_dimension(time_of_day, cam.dimension);
-                let vp_parts = if cam.dimension.is_nether() {
-                    nether_particles.as_ref()
+            self.last_visible_chunks = 0;
+            self.last_draw_calls = 0;
+        } else if use_optimus_rt {
+            if render_real_3d {
+                for (idx, cam) in viewports.iter().take(4).enumerate() {
+                    self.write_viewport_uniforms(idx, cam, time_of_day, settings, use_bloom);
+                }
+                let ow_particles = viewports
+                    .iter()
+                    .find(|c| c.dimension == DimensionId::Overworld)
+                    .and_then(|c| self.build_particle_buffers_from(&self.particles, c.cam_pos));
+                let nether_particles = viewports
+                    .iter()
+                    .find(|c| c.dimension == DimensionId::Nether)
+                    .and_then(|c| self.build_particle_buffers_from(&self.nether_particles, c.cam_pos));
+                let end_particles = viewports
+                    .iter()
+                    .find(|c| c.dimension == DimensionId::End)
+                    .and_then(|c| self.build_particle_buffers_from(&self.end_particles, c.cam_pos));
+                if let Some(first_ow) = viewports.iter().find(|c| c.dimension == DimensionId::Overworld) {
+                    self.update_and_encode_shadows(&mut encoder, first_ow.cam_pos, time_of_day, settings);
+                }
+                if use_bloom {
+                    self.bloom
+                        .ensure_targets(&self.device, &mut self.bloom_targets, rw, rh);
                 } else {
-                    ow_particles.as_ref()
-                };
-                self.encode_viewport_3d(
-                    &mut encoder,
-                    scene_view,
-                    &self.depth_view,
-                    w,
-                    h,
-                    idx,
-                    cam,
-                    idx == 0,
-                    vp_sky,
-                    fog_dist,
-                    vp_parts,
-                    true,
-                    &mut vis,
-                    &mut draws,
-                );
-            }
-            if let Some(ref targets) = self.bloom_targets {
-                self.bloom
-                    .encode_bloom_and_composite(&mut encoder, targets, target_view);
-            }
-        } else {
-            self.bloom_targets = None;
-            for (idx, cam) in viewports.iter().take(4).enumerate() {
-                let vp_sky = sky_color_for_dimension(time_of_day, cam.dimension);
-                let vp_parts = if cam.dimension.is_nether() {
-                    nether_particles.as_ref()
+                    self.bloom_targets = None;
+                }
+                let ff_targets = self.fake_frame_targets.as_ref().unwrap();
+                let ff = self.fake_frame.as_ref().unwrap();
+                if copy_curr_to_prev_before_3d {
+                    ff.encode_copy_curr_to_prev(&mut encoder, ff_targets);
+                }
+                if use_bloom {
+                    let scene_view = &self.bloom_targets.as_ref().unwrap().scene_view;
+                    for (idx, cam) in viewports.iter().take(4).enumerate() {
+                        let vp_sky = sky_color_for_dimension(time_of_day, cam.dimension);
+                        let vp_parts = match cam.dimension {
+                            DimensionId::Overworld => ow_particles.as_ref(),
+                            DimensionId::Nether => nether_particles.as_ref(),
+                            DimensionId::End => end_particles.as_ref(),
+                        };
+                        self.encode_viewport_3d(
+                            &mut encoder,
+                            scene_view,
+                            &ff_targets.curr_depth_view,
+                            rw,
+                            rh,
+                            idx,
+                            cam,
+                            idx == 0,
+                            vp_sky,
+                            fog_dist,
+                            vp_parts,
+                            true,
+                            false,
+                            &mut vis,
+                            &mut draws,
+                        );
+                    }
+                    if let Some(ref targets) = self.bloom_targets {
+                        self.bloom.encode_bloom_and_composite(
+                            &mut encoder,
+                            targets,
+                            &ff_targets.curr_color_view,
+                        );
+                    }
                 } else {
-                    ow_particles.as_ref()
-                };
-                self.encode_viewport_3d(
+                    for (idx, cam) in viewports.iter().take(4).enumerate() {
+                        let vp_sky = sky_color_for_dimension(time_of_day, cam.dimension);
+                        let vp_parts = match cam.dimension {
+                            DimensionId::Overworld => ow_particles.as_ref(),
+                            DimensionId::Nether => nether_particles.as_ref(),
+                            DimensionId::End => end_particles.as_ref(),
+                        };
+                        self.encode_viewport_3d(
+                            &mut encoder,
+                            &ff_targets.curr_color_view,
+                            &ff_targets.curr_depth_view,
+                            rw,
+                            rh,
+                            idx,
+                            cam,
+                            idx == 0,
+                            vp_sky,
+                            fog_dist,
+                            vp_parts,
+                            false,
+                            false,
+                            &mut vis,
+                            &mut draws,
+                        );
+                    }
+                }
+                if copy_curr_to_prev_after_3d {
+                    self.fake_frame
+                        .as_ref()
+                        .unwrap()
+                        .encode_copy_curr_to_prev(&mut encoder, ff_targets);
+                }
+                self.last_visible_chunks = vis;
+                self.last_draw_calls = draws;
+            }
+            let ff_targets = self.fake_frame_targets.as_ref().unwrap();
+            self.fake_frame.as_ref().unwrap().encode_present_pass_mode(
+                &mut encoder,
+                &self.queue,
+                ff_targets,
+                target_view,
+                ff_curr_vp,
+                ff_prev_vp,
+                0.5,
+                present_mode,
+            );
+            for (idx, cam) in viewports.iter().take(4).enumerate() {
+                self.write_viewmodel_uniform(idx, cam, time_of_day, settings, false);
+                self.encode_viewmodel_overlay_pass(
                     &mut encoder,
                     target_view,
                     &self.depth_view,
@@ -3848,18 +4398,96 @@ impl WgpuRenderer {
                     h,
                     idx,
                     cam,
-                    idx == 0,
-                    vp_sky,
-                    fog_dist,
-                    vp_parts,
                     false,
-                    &mut vis,
                     &mut draws,
                 );
             }
+            if !render_real_3d {
+                self.last_draw_calls = draws;
+            }
+        } else {
+            for (idx, cam) in viewports.iter().take(4).enumerate() {
+                self.write_viewport_uniforms(idx, cam, time_of_day, settings, use_bloom);
+            }
+            let ow_particles = viewports
+                .iter()
+                .find(|c| c.dimension == DimensionId::Overworld)
+                .and_then(|c| self.build_particle_buffers_from(&self.particles, c.cam_pos));
+            let nether_particles = viewports
+                .iter()
+                .find(|c| c.dimension == DimensionId::Nether)
+                .and_then(|c| self.build_particle_buffers_from(&self.nether_particles, c.cam_pos));
+            let end_particles = viewports
+                .iter()
+                .find(|c| c.dimension == DimensionId::End)
+                .and_then(|c| self.build_particle_buffers_from(&self.end_particles, c.cam_pos));
+            if let Some(first_ow) = viewports.iter().find(|c| c.dimension == DimensionId::Overworld) {
+                self.update_and_encode_shadows(&mut encoder, first_ow.cam_pos, time_of_day, settings);
+            }
+            if use_bloom {
+                self.bloom
+                    .ensure_targets(&self.device, &mut self.bloom_targets, w, h);
+                let scene_view = &self.bloom_targets.as_ref().unwrap().scene_view;
+                for (idx, cam) in viewports.iter().take(4).enumerate() {
+                    let vp_sky = sky_color_for_dimension(time_of_day, cam.dimension);
+                    let vp_parts = match cam.dimension {
+                        DimensionId::Overworld => ow_particles.as_ref(),
+                        DimensionId::Nether => nether_particles.as_ref(),
+                        DimensionId::End => end_particles.as_ref(),
+                    };
+                    self.encode_viewport_3d(
+                        &mut encoder,
+                        scene_view,
+                        &self.depth_view,
+                        w,
+                        h,
+                        idx,
+                        cam,
+                        idx == 0,
+                        vp_sky,
+                        fog_dist,
+                        vp_parts,
+                        true,
+                        true,
+                        &mut vis,
+                        &mut draws,
+                    );
+                }
+                if let Some(ref targets) = self.bloom_targets {
+                    self.bloom
+                        .encode_bloom_and_composite(&mut encoder, targets, target_view);
+                }
+            } else {
+                self.bloom_targets = None;
+                for (idx, cam) in viewports.iter().take(4).enumerate() {
+                    let vp_sky = sky_color_for_dimension(time_of_day, cam.dimension);
+                    let vp_parts = match cam.dimension {
+                        DimensionId::Overworld => ow_particles.as_ref(),
+                        DimensionId::Nether => nether_particles.as_ref(),
+                        DimensionId::End => end_particles.as_ref(),
+                    };
+                    self.encode_viewport_3d(
+                        &mut encoder,
+                        target_view,
+                        &self.depth_view,
+                        w,
+                        h,
+                        idx,
+                        cam,
+                        idx == 0,
+                        vp_sky,
+                        fog_dist,
+                        vp_parts,
+                        false,
+                        true,
+                        &mut vis,
+                        &mut draws,
+                    );
+                }
+            }
+            self.last_visible_chunks = vis;
+            self.last_draw_calls = draws;
         }
-        self.last_visible_chunks = vis;
-        self.last_draw_calls = draws;
 
         Self::encode_egui_pass(
             &self.device,
@@ -3918,18 +4546,23 @@ impl WgpuRenderer {
     ) -> anyhow::Result<()> {
         let w = target.surface_config.width.max(1);
         let h = target.surface_config.height.max(1);
-        let use_bloom = settings.bloom_glow && !viewports.is_empty();
+        let use_bloom =
+            settings.bloom_glow && !viewports.is_empty() && self.fake_frame.is_some();
         for (idx, cam) in viewports.iter().take(4).enumerate() {
             self.write_viewport_uniforms(idx, cam, time_of_day, settings, use_bloom);
         }
         let ow_particles = viewports
             .iter()
-            .find(|c| !c.dimension.is_nether())
+            .find(|c| c.dimension == DimensionId::Overworld)
             .and_then(|c| self.build_particle_buffers_from(&self.particles, c.cam_pos));
         let nether_particles = viewports
             .iter()
-            .find(|c| c.dimension.is_nether())
+            .find(|c| c.dimension == DimensionId::Nether)
             .and_then(|c| self.build_particle_buffers_from(&self.nether_particles, c.cam_pos));
+        let end_particles = viewports
+            .iter()
+            .find(|c| c.dimension == DimensionId::End)
+            .and_then(|c| self.build_particle_buffers_from(&self.end_particles, c.cam_pos));
 
         let surface_tex = match target.surface.get_current_texture() {
             Ok(t) => t,
@@ -3947,7 +4580,7 @@ impl WgpuRenderer {
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("CubexSecondaryMonitorEncoder"),
         });
-        if let Some(first_ow) = viewports.iter().find(|c| !c.dimension.is_nether()) {
+        if let Some(first_ow) = viewports.iter().find(|c| c.dimension == DimensionId::Overworld) {
             self.update_and_encode_shadows(&mut encoder, first_ow.cam_pos, time_of_day, settings);
         }
 
@@ -3960,10 +4593,10 @@ impl WgpuRenderer {
             let scene_view = &target.bloom_targets.as_ref().unwrap().scene_view;
             for (idx, cam) in viewports.iter().take(4).enumerate() {
                 let vp_sky = sky_color_for_dimension(time_of_day, cam.dimension);
-                let vp_parts = if cam.dimension.is_nether() {
-                    nether_particles.as_ref()
-                } else {
-                    ow_particles.as_ref()
+                let vp_parts = match cam.dimension {
+                    DimensionId::Overworld => ow_particles.as_ref(),
+                    DimensionId::Nether => nether_particles.as_ref(),
+                    DimensionId::End => end_particles.as_ref(),
                 };
                 self.encode_viewport_3d(
                     &mut encoder,
@@ -3978,6 +4611,7 @@ impl WgpuRenderer {
                     fog_dist,
                     vp_parts,
                     true,
+                    true,
                     &mut vis,
                     &mut draws,
                 );
@@ -3990,10 +4624,10 @@ impl WgpuRenderer {
             target.bloom_targets = None;
             for (idx, cam) in viewports.iter().take(4).enumerate() {
                 let vp_sky = sky_color_for_dimension(time_of_day, cam.dimension);
-                let vp_parts = if cam.dimension.is_nether() {
-                    nether_particles.as_ref()
-                } else {
-                    ow_particles.as_ref()
+                let vp_parts = match cam.dimension {
+                    DimensionId::Overworld => ow_particles.as_ref(),
+                    DimensionId::Nether => nether_particles.as_ref(),
+                    DimensionId::End => end_particles.as_ref(),
                 };
                 self.encode_viewport_3d(
                     &mut encoder,
@@ -4008,6 +4642,7 @@ impl WgpuRenderer {
                     fog_dist,
                     vp_parts,
                     false,
+                    true,
                     &mut vis,
                     &mut draws,
                 );
@@ -4038,10 +4673,10 @@ pub fn sky_color_for_tod(tod: f32) -> [f32; 3] {
 }
 
 pub fn sky_color_for_dimension(tod: f32, dim: DimensionId) -> [f32; 3] {
-    if dim.is_nether() {
-        compute_nether_sky_palette().horizon
-    } else {
-        compute_sky_palette(tod).horizon
+    match dim {
+        DimensionId::Overworld => compute_sky_palette(tod).horizon,
+        DimensionId::Nether => compute_nether_sky_palette().horizon,
+        DimensionId::End => compute_end_sky_palette().horizon,
     }
 }
 
@@ -4603,6 +5238,7 @@ mod tests {
                 swing_progress: 0.0,
                 held_item: Some("mcl_core:stone".into()),
                 hurt_flash: 0.0,
+                dimension: DimensionId::Overworld,
             }],
             0.016,
             &reg,

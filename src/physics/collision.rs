@@ -1,5 +1,5 @@
 use glam::{IVec3, Mat4, Vec3};
-use std::time::Instant;
+use web_time::Instant;
 
 use crate::config::EngineSettings;
 use crate::registry::{DrawType, EngineRegistries, NodeBoxSpec, NodeDef, CONTENT_AIR, CONTENT_IGNORE};
@@ -54,6 +54,7 @@ pub enum DamageSource {
     Starvation,
     Mob,
     Wither,
+    Void,
 }
 
 pub fn log_player_damage(
@@ -1050,6 +1051,7 @@ pub struct PlayerController {
     pub suffocation_timer: f32,
     pub wither_timer: f32,
     pub wither_tick_accum: f32,
+    pub void_tick_accum: f32,
     pub saturation: f32,
     pub exhaustion: f32,
     pub regen_timer: f32,
@@ -1106,6 +1108,7 @@ impl Default for PlayerController {
             suffocation_timer: 0.0,
             wither_timer: 0.0,
             wither_tick_accum: 0.0,
+            void_tick_accum: 0.0,
             saturation: 5.0,
             exhaustion: 0.0,
             regen_timer: 0.0,
@@ -1949,6 +1952,29 @@ impl PlayerController {
                 }
             } else {
                 self.wither_tick_accum = 0.0;
+            }
+            if self.dimension == crate::world::DimensionId::End && self.pos.y < -32.0 {
+                self.void_tick_accum += dt;
+                if self.void_tick_accum >= 0.45 {
+                    self.void_tick_accum -= 0.45;
+                    if self.hp > 0 {
+                        let old_hp = self.hp;
+                        self.hp = (self.hp - 4).max(0);
+                        log_player_damage(
+                            DamageSource::Void,
+                            4,
+                            old_hp,
+                            self.hp,
+                            self.pos,
+                            "void_fall",
+                        );
+                        if self.hp == 0 {
+                            self.death_cause = "fell into the Void".into();
+                        }
+                    }
+                }
+            } else {
+                self.void_tick_accum = 0.0;
             }
             if jumped_this_tick {
                 self.add_exhaustion(if self.is_sprinting { 0.20 } else { 0.05 });

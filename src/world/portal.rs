@@ -88,18 +88,58 @@ pub fn is_obsidian(id: u16, reg: &EngineRegistries) -> bool {
 }
 
 #[inline]
+pub fn is_ash_portal_frame(id: u16, reg: &EngineRegistries) -> bool {
+    if id == CONTENT_AIR || id == CONTENT_IGNORE {
+        return false;
+    }
+    let name = reg.get_name_from_content_id(id);
+    name == "cubex:ash_portal_frame" || is_obsidian(id, reg)
+}
+
+#[inline]
+pub fn is_end_portal_frame(id: u16, reg: &EngineRegistries) -> bool {
+    if id == CONTENT_AIR || id == CONTENT_IGNORE {
+        return false;
+    }
+    let name = reg.get_name_from_content_id(id);
+    name == "cubex:end_portal_frame" || name == "mcl_portals:portal_end_frame"
+}
+
+#[inline]
 pub fn is_nether_portal_node(id: u16, reg: &EngineRegistries) -> bool {
     if id == CONTENT_AIR || id == CONTENT_IGNORE {
         return false;
     }
     let name = reg.get_name_from_content_id(id);
-    name == NETHER_PORTAL_NODE_ID || name == "mcl_portals:portal"
+    name == NETHER_PORTAL_NODE_ID
+        || name == "mcl_portals:portal"
+        || name == "cubex:ash_portal"
+}
+
+#[inline]
+pub fn is_end_portal_node(id: u16, reg: &EngineRegistries) -> bool {
+    if id == CONTENT_AIR || id == CONTENT_IGNORE {
+        return false;
+    }
+    let name = reg.get_name_from_content_id(id);
+    name == "cubex:end_portal"
+}
+
+#[inline]
+pub fn is_end_exit_portal_node(id: u16, reg: &EngineRegistries) -> bool {
+    if id == CONTENT_AIR || id == CONTENT_IGNORE {
+        return false;
+    }
+    let name = reg.get_name_from_content_id(id);
+    name == "cubex:end_exit_portal"
 }
 
 #[inline]
 pub fn is_portal_igniter(item_name: &str) -> bool {
     let lower = item_name.trim().to_ascii_lowercase();
-    lower.contains("flint_and_steel") || lower.contains("fire_charge")
+    lower.contains("flint_and_steel")
+        || lower.contains("fire_charge")
+        || lower == "cubex:ash_igniter"
 }
 
 #[inline]
@@ -250,6 +290,114 @@ pub fn try_ignite_portal(
         relight_around_pos(world, p, reg);
     }
     Some(frame)
+}
+
+/// Ignites a Dimension 2 Ash-Forge Portal frame (`cubex:ash_portal_frame` or obsidian) with `cubex:ash_portal`.
+pub fn try_ignite_ash_portal(
+    world: &WorldStore,
+    reg: &EngineRegistries,
+    seed_pos: IVec3,
+) -> Option<IVec3> {
+    let ash_id = reg.get_content_id("cubex:ash_portal");
+    if ash_id == crate::registry::CONTENT_UNKNOWN {
+        return try_ignite_portal(world, reg, seed_pos).map(|f| f.origin);
+    }
+    // Try standard frame detection with `cubex:ash_portal_frame` or obsidian
+    for axis in [PortalAxis::X, PortalAxis::Z] {
+        let step_h = axis.step_horiz();
+        for base_off in -4..=4 {
+            for y_off in -4..=0 {
+                let origin = seed_pos + step_h * base_off + IVec3::Y * y_off;
+                let mut valid = true;
+                for x in 0..5 {
+                    if !is_ash_portal_frame(world.get_node(origin + step_h * x).0, reg)
+                        || !is_ash_portal_frame(
+                            world.get_node(origin + step_h * x + IVec3::Y * 4).0,
+                            reg,
+                        )
+                    {
+                        valid = false;
+                        break;
+                    }
+                }
+                if !valid {
+                    continue;
+                }
+                for y in 1..4 {
+                    if !is_ash_portal_frame(world.get_node(origin + IVec3::Y * y).0, reg)
+                        || !is_ash_portal_frame(
+                            world.get_node(origin + step_h * 4 + IVec3::Y * y).0,
+                            reg,
+                        )
+                    {
+                        valid = false;
+                        break;
+                    }
+                }
+                if !valid {
+                    continue;
+                }
+                let p2 = axis.param2();
+                for x in 1..4 {
+                    for y in 1..4 {
+                        let p = origin + step_h * x + IVec3::Y * y;
+                        world.set_node(p, ash_id, 0, p2);
+                        world.mark_priority_dirty_with_neighbors(p);
+                        relight_around_pos(world, p, reg);
+                    }
+                }
+                return Some(origin);
+            }
+        }
+    }
+    None
+}
+
+/// Ignites a 3x3 End Portal ring when `cubex:eye_of_ender` is used on `cubex:end_portal_frame`.
+pub fn try_ignite_end_portal(
+    world: &WorldStore,
+    reg: &EngineRegistries,
+    frame_pos: IVec3,
+) -> Option<IVec3> {
+    let end_id = reg.get_content_id("cubex:end_portal");
+    if end_id == crate::registry::CONTENT_UNKNOWN {
+        return None;
+    }
+    for cz in (frame_pos.z - 2)..=(frame_pos.z + 2) {
+        for cx in (frame_pos.x - 2)..=(frame_pos.x + 2) {
+            let center = IVec3::new(cx, frame_pos.y, cz);
+            let mut ring_ok = true;
+            for d in -2i32..=2 {
+                if d.abs() < 2 {
+                    for side in [-2, 2] {
+                        let a = IVec3::new(cx + d, frame_pos.y, cz + side);
+                        let b = IVec3::new(cx + side, frame_pos.y, cz + d);
+                        if !is_end_portal_frame(world.get_node(a).0, reg)
+                            || !is_end_portal_frame(world.get_node(b).0, reg)
+                        {
+                            ring_ok = false;
+                            break;
+                        }
+                    }
+                }
+                if !ring_ok {
+                    break;
+                }
+            }
+            if ring_ok {
+                for dz in -1..=1 {
+                    for dx in -1..=1 {
+                        let p = center + IVec3::new(dx, 0, dz);
+                        world.set_node(p, end_id, 0, 0);
+                        world.mark_priority_dirty_with_neighbors(p);
+                        relight_around_pos(world, p, reg);
+                    }
+                }
+                return Some(center);
+            }
+        }
+    }
+    None
 }
 
 /// Checks portals connected to a broken block at `broken_pos` (obsidian or portal node) and extinguishes

@@ -1,15 +1,21 @@
 use anyhow::{bail, Result};
 use serde::{Deserialize, Serialize};
+#[cfg(not(target_arch = "wasm32"))]
 use std::io::ErrorKind;
+#[cfg(not(target_arch = "wasm32"))]
 use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(not(target_arch = "wasm32"))]
+use web_time::Instant;
 
-use crate::network::protocol::{NetPacket, RemotePlayerState};
+use crate::network::protocol::{NetPacket, RemotePlayerState, SyncedMobState};
+use crate::world::dimension::DimensionId;
 
 pub const DEFAULT_RELAY_ADDR: &str = "192.168.0.146:30000";
 pub const DEFAULT_RELAY_SECRET: &str = "vortex-friends-only";
 pub const RELAY_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(5);
 const RELAY_CONTROL_TIMEOUT: Duration = Duration::from_millis(1200);
+#[cfg(not(target_arch = "wasm32"))]
 const RELAY_CONTROL_RETRIES: usize = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,6 +79,8 @@ pub enum RelayPayload {
         sneaking: bool,
         sprinting: bool,
         held_item: String,
+        #[serde(default)]
+        dimension: DimensionId,
     },
     Block {
         x: i32,
@@ -81,6 +89,29 @@ pub enum RelayPayload {
         node_name: String,
         param1: u8,
         param2: u8,
+        #[serde(default)]
+        dimension: DimensionId,
+    },
+    BossState {
+        #[serde(default)]
+        dimension: DimensionId,
+        boss_name: String,
+        hp: i32,
+        max_hp: i32,
+        x: f32,
+        y: f32,
+        z: f32,
+        yaw: f32,
+        phase: u8,
+        defeated: bool,
+    },
+    CrystalDestroyed {
+        pillar_idx: u8,
+    },
+    MobSnapshot {
+        #[serde(default)]
+        dimension: DimensionId,
+        mobs: Vec<SyncedMobState>,
     },
     Chat {
         sender: String,
@@ -116,6 +147,7 @@ impl RelayPayload {
                 sneaking,
                 sprinting,
                 held_item,
+                dimension,
             } => NetPacket::PlayerMove {
                 player_name,
                 x,
@@ -127,6 +159,7 @@ impl RelayPayload {
                 sneaking,
                 sprinting,
                 held_item,
+                dimension,
             },
             Self::Block {
                 x,
@@ -135,6 +168,7 @@ impl RelayPayload {
                 node_name,
                 param1,
                 param2,
+                dimension,
             } => NetPacket::BlockEdit {
                 x,
                 y,
@@ -142,7 +176,33 @@ impl RelayPayload {
                 node_name,
                 param1,
                 param2,
+                dimension,
             },
+            Self::BossState {
+                dimension,
+                boss_name,
+                hp,
+                max_hp,
+                x,
+                y,
+                z,
+                yaw,
+                phase,
+                defeated,
+            } => NetPacket::BossState {
+                dimension,
+                boss_name,
+                hp,
+                max_hp,
+                x,
+                y,
+                z,
+                yaw,
+                phase,
+                defeated,
+            },
+            Self::CrystalDestroyed { pillar_idx } => NetPacket::CrystalDestroyed { pillar_idx },
+            Self::MobSnapshot { dimension, mobs } => NetPacket::MobSnapshot { dimension, mobs },
             Self::Chat { sender, message } => NetPacket::Chat { sender, message },
             Self::Leave { player_name } => NetPacket::PlayerLeave { player_name },
         }
@@ -169,7 +229,7 @@ pub fn format_relay_invite(addr: &str, code: &str) -> String {
     format!("{clean_addr}#CBX-{clean_code}")
 }
 
-/// Parses `<host>:<port>#CBX-<CODE>` (or `<host>:<port>#<CODE>`), returning `(host:port, 6HEX)`.
+/// Parses `<host>:<port>#CBX-<CODE>` or `ws(s)://...#CBX-<CODE>`, returning `(endpoint, 6HEX)`.
 pub fn parse_relay_invite(input: &str) -> Result<(String, String)> {
     let trimmed = input.trim();
     let Some((addr_part, code_part)) = trimmed.split_once('#') else {
@@ -179,6 +239,10 @@ pub fn parse_relay_invite(input: &str) -> Result<(String, String)> {
     let addr_clean = addr_part.trim();
     if addr_clean.is_empty() {
         bail!("Missing relay host in invite code");
+    }
+    let lower = addr_clean.to_ascii_lowercase();
+    if lower.starts_with("ws://") || lower.starts_with("wss://") {
+        return Ok((addr_clean.trim_end_matches('/').to_string(), code));
     }
     let formatted_addr = if let Some((h, p_str)) = addr_clean.rsplit_once(':') {
         let host = h.trim();
@@ -207,6 +271,7 @@ pub fn decode_relay_frame(datagram: &[u8]) -> Option<&[u8]> {
     datagram.strip_prefix(b"D|")
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Deserialize)]
 struct ControlReply {
     ok: Option<bool>,
@@ -223,6 +288,7 @@ struct ControlReply {
     pong: Option<bool>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn resolve_udp_addr(addr_str: &str) -> Result<SocketAddr> {
     let trimmed = addr_str.trim();
     let normalized = if trimmed.contains(':') {
@@ -237,6 +303,7 @@ fn resolve_udp_addr(addr_str: &str) -> Result<SocketAddr> {
         .ok_or_else(|| anyhow::anyhow!("Could not resolve relay address '{normalized}'"))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub struct UdpRelayClient {
     pub role: RelayRole,
     pub code: String,
@@ -250,6 +317,7 @@ pub struct UdpRelayClient {
     left_sent: bool,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl UdpRelayClient {
     fn send_control_and_wait(
         socket: &UdpSocket,
@@ -399,11 +467,26 @@ impl UdpRelayClient {
             sneaking: state.sneaking,
             sprinting: state.sprinting,
             held_item: state.held_item.clone(),
+            dimension: state.dimension,
         });
     }
 
     pub fn send_block_edit(
         &self,
+        x: i32,
+        y: i32,
+        z: i32,
+        node_name: &str,
+        param1: u8,
+        param2: u8,
+    ) {
+        self.send_block_edit_in_dim(DimensionId::Overworld, x, y, z, node_name, param1, param2);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn send_block_edit_in_dim(
+        &self,
+        dimension: DimensionId,
         x: i32,
         y: i32,
         z: i32,
@@ -418,7 +501,42 @@ impl UdpRelayClient {
             node_name: node_name.to_string(),
             param1,
             param2,
+            dimension,
         });
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn send_boss_state(
+        &self,
+        dimension: DimensionId,
+        boss_name: &str,
+        hp: i32,
+        max_hp: i32,
+        pos: glam::Vec3,
+        yaw: f32,
+        phase: u8,
+        defeated: bool,
+    ) {
+        self.send_payload(&RelayPayload::BossState {
+            dimension,
+            boss_name: boss_name.to_string(),
+            hp,
+            max_hp,
+            x: pos.x,
+            y: pos.y,
+            z: pos.z,
+            yaw,
+            phase,
+            defeated,
+        });
+    }
+
+    pub fn send_crystal_destroyed(&self, pillar_idx: u8) {
+        self.send_payload(&RelayPayload::CrystalDestroyed { pillar_idx });
+    }
+
+    pub fn send_mob_snapshot(&self, dimension: DimensionId, mobs: Vec<SyncedMobState>) {
+        self.send_payload(&RelayPayload::MobSnapshot { dimension, mobs });
     }
 
     pub fn send_chat(&self, sender: &str, message: &str) {
@@ -524,6 +642,7 @@ impl UdpRelayClient {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Drop for UdpRelayClient {
     fn drop(&mut self) {
         let pname = self.player_name.clone();
@@ -551,6 +670,14 @@ mod tests {
         assert_eq!(addr2, "192.168.0.146:30000");
         assert_eq!(code2, "FF0011");
 
+        let (ws_addr, ws_code) = parse_relay_invite("ws://192.168.0.146:8080#CBX-a1b2c3").unwrap();
+        assert_eq!(ws_addr, "ws://192.168.0.146:8080");
+        assert_eq!(ws_code, "A1B2C3");
+
+        let (wss_addr, wss_code) = parse_relay_invite("wss://relay.example.com/ws/#CBX-00ffaa").unwrap();
+        assert_eq!(wss_addr, "wss://relay.example.com/ws");
+        assert_eq!(wss_code, "00FFAA");
+
         assert!(parse_relay_invite("192.168.0.146:30000").is_err());
         assert!(parse_relay_invite("192.168.0.146:30000#CBX-ZZZZZZ").is_err());
     }
@@ -564,6 +691,7 @@ mod tests {
         assert_eq!(decode_relay_frame(b"X|nope"), None);
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn udp_relay_client_create_join_and_sync_loopback() {
         let srv_sock = UdpSocket::bind("127.0.0.1:0").unwrap();
@@ -673,6 +801,7 @@ mod tests {
             sneaking: false,
             sprinting: true,
             held_item: "default:pick_stone".into(),
+            dimension: DimensionId::Overworld,
         });
         client.send_block_edit(3, 65, -2, "mcl_core:stone", 15, 0);
 
@@ -690,5 +819,59 @@ mod tests {
 
         stop.store(true, Ordering::Relaxed);
         let _ = handle.join();
+    }
+
+    #[test]
+    fn relay_payload_cross_dimension_boss_crystal_roundtrip() {
+        let p_block = RelayPayload::Block {
+            x: 1,
+            y: 57,
+            z: 2,
+            node_name: "cubex:end_exit_portal".into(),
+            param1: 15,
+            param2: 0,
+            dimension: DimensionId::End,
+        };
+        let dec: RelayPayload =
+            serde_json::from_slice(&serde_json::to_vec(&p_block).unwrap()).unwrap();
+        assert!(matches!(
+            dec.into_net_packet(),
+            NetPacket::BlockEdit {
+                dimension: DimensionId::End,
+                ..
+            }
+        ));
+
+        let p_boss = RelayPayload::BossState {
+            dimension: DimensionId::End,
+            boss_name: "cubex:ender_dragon".into(),
+            hp: 150,
+            max_hp: 200,
+            x: 0.5,
+            y: 80.0,
+            z: 0.5,
+            yaw: 1.2,
+            phase: 1,
+            defeated: false,
+        };
+        let dec_b: RelayPayload =
+            serde_json::from_slice(&serde_json::to_vec(&p_boss).unwrap()).unwrap();
+        assert!(matches!(
+            dec_b.into_net_packet(),
+            NetPacket::BossState {
+                dimension: DimensionId::End,
+                hp: 150,
+                phase: 1,
+                ..
+            }
+        ));
+
+        let p_crys = RelayPayload::CrystalDestroyed { pillar_idx: 3 };
+        let dec_c: RelayPayload =
+            serde_json::from_slice(&serde_json::to_vec(&p_crys).unwrap()).unwrap();
+        assert!(matches!(
+            dec_c.into_net_packet(),
+            NetPacket::CrystalDestroyed { pillar_idx: 3 }
+        ));
     }
 }

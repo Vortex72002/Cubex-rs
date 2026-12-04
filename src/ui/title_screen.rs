@@ -1,12 +1,14 @@
 use egui::{Align2, Color32, Pos2, Rect, Stroke, Vec2};
 use std::collections::HashMap;
+#[cfg(not(target_arch = "wasm32"))]
 use std::time::Duration;
 
 use crate::config::EngineSettings;
 use crate::network::relay::PrivateServerSessionInfo;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::network::servers::{ping_server, scan_lan_servers};
 use crate::network::servers::{
-    generate_server_icon_rgba16, load_servers, ping_server, scan_lan_servers, AsyncServerRefresh,
-    ServerEntry,
+    generate_server_icon_rgba16, load_servers, AsyncServerRefresh, ServerEntry,
 };
 use crate::network::tunnel::PlayitTunnelManager;
 use crate::textures::{is_carterpcs_skin, ResourcePackInfo, SkinInfo, TextureAtlas};
@@ -131,6 +133,7 @@ impl TitleScreenState {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn refresh_servers_sync(&mut self, rt: &tokio::runtime::Runtime) {
         let mut entries = self.servers.clone();
         rt.block_on(async {
@@ -146,6 +149,7 @@ impl TitleScreenState {
         self.servers = entries;
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn trigger_async_refresh(&self, rt: &tokio::runtime::Runtime) {
         self.server_refresher.trigger(rt, self.servers.clone());
     }
@@ -161,7 +165,7 @@ pub fn render_title_screen(
     servers_file: &std::path::Path,
     packs: &[ResourcePackInfo],
     tunnel: &PlayitTunnelManager,
-    tokio_rt: &tokio::runtime::Runtime,
+    #[cfg(not(target_arch = "wasm32"))] tokio_rt: &tokio::runtime::Runtime,
     time_sec: f32,
 ) -> TitleAction {
     render_title_screen_with_atlas(
@@ -173,6 +177,7 @@ pub fn render_title_screen(
         servers_file,
         packs,
         tunnel,
+        #[cfg(not(target_arch = "wasm32"))]
         tokio_rt,
         &PrivateServerSessionInfo::default(),
         None,
@@ -190,7 +195,7 @@ pub fn render_title_screen_with_atlas(
     _servers_file: &std::path::Path,
     packs: &[ResourcePackInfo],
     tunnel: &PlayitTunnelManager,
-    _tokio_rt: &tokio::runtime::Runtime,
+    #[cfg(not(target_arch = "wasm32"))] _tokio_rt: &tokio::runtime::Runtime,
     relay_info: &PrivateServerSessionInfo,
     atlas: Option<&TextureAtlas>,
     time_sec: f32,
@@ -403,7 +408,11 @@ pub fn render_title_screen_with_atlas(
                         p,
                         Pos2::new(14.0, screen.bottom() - 16.0),
                         Align2::LEFT_CENTER,
-                        "Cubex-RS 0.1.0 (Mineclonia + wgpu Vulkan + LuaJIT)",
+                        if cfg!(target_arch = "wasm32") {
+                            "Cubex-RS Alpha v0.3.0 (3-Dimension Progression + WebGPU)"
+                        } else {
+                            "Cubex-RS Alpha v0.3.0 (3-Dimension Progression + wgpu)"
+                        },
                         12.0,
                         Color32::WHITE,
                     );
@@ -595,6 +604,19 @@ pub fn render_title_screen_with_atlas(
                                 if mc_button_styled(ui, theme, &format!("fallDamage: {}", on_off(fd)), col_w, 42.0, fd).clicked() {
                                     state.new_gamerules.fall_damage = !fd;
                                 }
+                                let is_prog = state.new_world_type == WorldGenType::Progression3D;
+                                let mode_lbl = if is_prog {
+                                    "Mode: 3-Dim Progression (3 Realms + Bosses)"
+                                } else {
+                                    "Mode: Standard Sandbox"
+                                };
+                                if mc_button_styled(ui, theme, mode_lbl, col_w, 42.0, is_prog).clicked() {
+                                    state.new_world_type = if is_prog {
+                                        WorldGenType::Default
+                                    } else {
+                                        WorldGenType::Progression3D
+                                    };
+                                }
                                 ui.end_row();
                             });
                         });
@@ -774,6 +796,10 @@ pub fn render_title_screen_with_atlas(
                                 ui.add_space(6.0);
                                 if mc_button_styled(ui, theme, &format!("Waving Water: {}", on_off(settings.waving_water)), w - 12.0, 40.0, settings.waving_water).clicked() {
                                     settings.waving_water = !settings.waving_water;
+                                    action = TitleAction::ApplySettings;
+                                }
+                                ui.add_space(10.0);
+                                if crate::ui::pause_menu::paint_optimus_controls(ui, theme, settings, w - 12.0) {
                                     action = TitleAction::ApplySettings;
                                 }
                             }

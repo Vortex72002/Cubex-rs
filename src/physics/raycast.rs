@@ -1,4 +1,5 @@
 use glam::{IVec3, Vec3};
+#[cfg(not(target_arch = "wasm32"))]
 use mlua::Table;
 use parking_lot::RwLock;
 use std::collections::HashMap;
@@ -11,7 +12,10 @@ use crate::registry::{
     ToolCapabilities, CONTENT_AIR, CONTENT_IGNORE, CONTENT_UNKNOWN,
 };
 use crate::world::light::relight_around_pos;
-use crate::world::portal::{extinguish_portal_around, is_obsidian, is_portal_igniter, try_ignite_portal};
+use crate::world::portal::{
+    extinguish_portal_around, is_ash_portal_frame, is_end_portal_frame, is_obsidian,
+    is_portal_igniter, try_ignite_ash_portal, try_ignite_end_portal, try_ignite_portal,
+};
 use crate::world::{DimensionId, WorldStore};
 
 use super::collision::{
@@ -926,6 +930,7 @@ fn complete_dig_node(
     wear: u16,
     physical_drops: bool,
 ) -> Option<(Vec<String>, bool)> {
+    #[cfg(not(target_arch = "wasm32"))]
     if let Some(rt) = lua_rt {
         let in_lua = rt
             .lua
@@ -1074,6 +1079,7 @@ fn complete_dig_node(
     if !creative {
         apply_survival_tool_wear(player_state, slot_idx, wear);
         if physical_drops {
+            #[cfg(not(target_arch = "wasm32"))]
             if let Some(rt) = lua_rt {
                 for d in &drops {
                     rt.spawn_physical_item_drop(hit.under, d);
@@ -1347,6 +1353,7 @@ fn placement_overlaps_player(
     tmp_boxes.into_iter().any(|b| player_box.intersects(b))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn node_has_on_rightclick(lua_rt: &LuaRuntime, node_name: &str) -> bool {
     let Ok(core) = lua_rt.lua.globals().get::<Table>("core") else {
         return false;
@@ -1356,6 +1363,11 @@ fn node_has_on_rightclick(lua_rt: &LuaRuntime, node_name: &str) -> bool {
         .and_then(|rn| rn.get::<Table>(node_name).ok())
         .and_then(|def| def.get::<mlua::Function>("on_rightclick").ok())
         .is_some()
+}
+
+#[cfg(target_arch = "wasm32")]
+fn node_has_on_rightclick(_lua_rt: &LuaRuntime, _node_name: &str) -> bool {
+    false
 }
 
 fn node_has_meta_formspec(world: &WorldStore, pos: IVec3) -> bool {
@@ -1483,16 +1495,49 @@ pub fn try_interact_or_place(
         }
     }
 
-    // 3. Pre-Lua Obsidian Portal Ignition (Flint & Steel / Fire Charge in Overworld or Nether)
+    // 3. Pre-Lua Portal Ignition (Obsidian, Ash-Forge Frame, and End Portal Ring)
     if let Some(ref hname) = held_name {
-        if is_portal_igniter(hname) && is_obsidian(under_id, registries) {
-            if let Some(frame) = try_ignite_portal(world, registries, hit.above) {
+        if hname == "cubex:eye_of_ender" && is_end_portal_frame(under_id, registries) {
+            if let Some(center) = try_ignite_end_portal(world, registries, hit.under) {
                 if !creative {
                     let ps = player_state.write();
                     let mut mg = ps.meta.write();
                     if let Some(main) = mg.inventories.get_mut("main") {
                         if let Some(slot) = main.get_mut(slot_idx) {
-                            if hname.to_ascii_lowercase().contains("fire_charge") {
+                            if slot.count > 1 {
+                                slot.count -= 1;
+                            } else {
+                                *slot = ItemStackData::default();
+                            }
+                        }
+                    }
+                }
+                return PlaceResult {
+                    interacted: true,
+                    portal_ignited: Some(center),
+                    ..Default::default()
+                };
+            }
+        }
+        if is_portal_igniter(hname)
+            && (is_obsidian(under_id, registries) || is_ash_portal_frame(under_id, registries))
+        {
+            let ignited_origin = if is_ash_portal_frame(under_id, registries) && hname == "cubex:ash_igniter" {
+                try_ignite_ash_portal(world, registries, hit.above)
+            } else {
+                try_ignite_portal(world, registries, hit.above)
+                    .map(|f| f.origin)
+                    .or_else(|| try_ignite_ash_portal(world, registries, hit.above))
+            };
+            if let Some(origin) = ignited_origin {
+                if !creative {
+                    let ps = player_state.write();
+                    let mut mg = ps.meta.write();
+                    if let Some(main) = mg.inventories.get_mut("main") {
+                        if let Some(slot) = main.get_mut(slot_idx) {
+                            if hname.to_ascii_lowercase().contains("fire_charge")
+                                || hname == "cubex:ash_igniter"
+                            {
                                 if slot.count > 1 {
                                     slot.count -= 1;
                                 } else {
@@ -1511,7 +1556,7 @@ pub fn try_interact_or_place(
                 }
                 return PlaceResult {
                     interacted: true,
-                    portal_ignited: Some(frame.origin),
+                    portal_ignited: Some(origin),
                     ..Default::default()
                 };
             }
@@ -1681,6 +1726,7 @@ pub fn try_interact_or_place(
         registries.get_node_def(id)
     });
 
+    #[cfg(not(target_arch = "wasm32"))]
     if let Some(rt) = lua_rt {
         let can_rightclick = !player.is_sneaking
             && (node_has_on_rightclick(rt, under_name) || node_has_meta_formspec(world, hit.under));
@@ -1775,6 +1821,7 @@ pub fn try_interact_or_place(
         15
     };
     world.set_node(target_pos, def.id, p1, param2);
+    #[cfg(not(target_arch = "wasm32"))]
     if let Some(rt) = lua_rt {
         rt.invoke_on_construct(target_pos);
     }
@@ -1920,6 +1967,7 @@ pub fn try_eat_held_food(
         return true;
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     if let Some(rt) = lua_rt {
         let is_node = registries.get_item_def(&item_name).is_some_and(|d| d.is_node);
         if !is_node && rt.invoke_item_on_use(player_state) {

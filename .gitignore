@@ -9,3 +9,5 @@ Thumbs.db
 
 /autotest_report
 /qa_baselines
+/web/pkg/
+/web/assets/

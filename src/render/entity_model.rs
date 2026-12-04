@@ -111,6 +111,16 @@ pub enum EntityRigKind {
     MagmaCube,
     Guardian,
     Fireball,
+    SurfaceFauna,
+    StoneCrawler,
+    NightStalker,
+    MagmaBrute,
+    AshWraith,
+    AshForgeColossus,
+    Enderman,
+    EndCrystal,
+    EnderDragon,
+    DragonBreath,
     Cow,
     Pig,
     Sheep,
@@ -138,6 +148,36 @@ pub fn classify_entity_rig(ent: &EntityRenderSnapshot) -> EntityRigKind {
     }
     let lower_name = ent.entity_name.to_ascii_lowercase();
     let lower_mesh = ent.mesh.to_ascii_lowercase();
+    if lower_name.contains("ender_dragon") {
+        return EntityRigKind::EnderDragon;
+    }
+    if lower_name.contains("end_crystal") {
+        return EntityRigKind::EndCrystal;
+    }
+    if lower_name.contains("ash_forge_colossus") {
+        return EntityRigKind::AshForgeColossus;
+    }
+    if lower_name.contains("dragon_breath") {
+        return EntityRigKind::DragonBreath;
+    }
+    if lower_name.contains("enderman") {
+        return EntityRigKind::Enderman;
+    }
+    if lower_name.contains("magma_brute") {
+        return EntityRigKind::MagmaBrute;
+    }
+    if lower_name.contains("ash_wraith") {
+        return EntityRigKind::AshWraith;
+    }
+    if lower_name.contains("stone_crawler") {
+        return EntityRigKind::StoneCrawler;
+    }
+    if lower_name.contains("night_stalker") {
+        return EntityRigKind::NightStalker;
+    }
+    if lower_name.contains("surface_fauna") {
+        return EntityRigKind::SurfaceFauna;
+    }
     if lower_name.contains("fireball") {
         return EntityRigKind::Fireball;
     }
@@ -1755,6 +1795,159 @@ pub fn build_entity_rig_mesh(
                 true,
             );
         }
+        EntityRigKind::DragonBreath => {
+            let spin = base
+                * Mat4::from_translation(Vec3::new(0.0, box_h * 0.5, 0.0))
+                * Mat4::from_rotation_y(ent.anim_time * 4.5)
+                * Mat4::from_rotation_x(ent.anim_time * 3.1);
+            emit_box(
+                &mut verts,
+                &mut indices,
+                spin,
+                Vec3::splat(-0.26),
+                Vec3::splat(0.26),
+                tile_uv,
+                sky,
+                15,
+                [218, 92, 255, 255],
+                true,
+            );
+        }
+        EntityRigKind::SurfaceFauna => {
+            // Horned quad passive fauna (elk/deer style)
+            emit_box(&mut verts, &mut indices, base, Vec3::new(-0.28, 0.52, -0.45), Vec3::new(0.28, 1.02, 0.35), tile_uv, sky, block, tint, true);
+            emit_box(&mut verts, &mut indices, base, Vec3::new(-0.19, 0.92, 0.28), Vec3::new(0.19, 1.32, 0.68), tile_uv, sky, block, tint, true);
+            for (sx, sz) in [(-0.18, 0.22), (0.18, 0.22), (-0.18, -0.32), (0.18, -0.32)] {
+                let s = if (sx > 0.0) ^ (sz > 0.0) { swing } else { -swing };
+                let leg = base * Mat4::from_translation(Vec3::new(sx, 0.54, sz)) * Mat4::from_rotation_x(s);
+                emit_box(&mut verts, &mut indices, leg, Vec3::new(-0.08, -0.54, -0.08), Vec3::new(0.08, 0.0, 0.08), tile_uv, sky, block, tint, true);
+            }
+        }
+        EntityRigKind::StoneCrawler => {
+            // Low armored subterranean beetle-crawler with 6 scuttling legs
+            emit_box(&mut verts, &mut indices, base, Vec3::new(-0.42, 0.16, -0.48), Vec3::new(0.42, 0.66, 0.36), tile_uv, sky, block, tint, true);
+            emit_box(&mut verts, &mut indices, base, Vec3::new(-0.28, 0.20, 0.34), Vec3::new(0.28, 0.56, 0.62), tile_uv, sky, block, tint, true);
+            for side in [-1.0f32, 1.0f32] {
+                for row in [-0.30f32, 0.0, 0.26] {
+                    let s = swing * side * if row == 0.0 { -1.0 } else { 1.0 };
+                    let leg = base * Mat4::from_translation(Vec3::new(side * 0.42, 0.26, row)) * Mat4::from_rotation_y(s * 0.6);
+                    let (x0, x1) = if side < 0.0 { (-0.34, 0.0) } else { (0.0, 0.34) };
+                    emit_box(&mut verts, &mut indices, leg, Vec3::new(x0, -0.26, -0.06), Vec3::new(x1, 0.04, 0.06), tile_uv, sky, block, tint, true);
+                }
+            }
+        }
+        EntityRigKind::NightStalker => {
+            // Agile nocturnal hunter with glowing eye slit head
+            emit_box(&mut verts, &mut indices, base, Vec3::new(-0.26, 0.78, -0.16), Vec3::new(0.26, 1.50, 0.16), tile_uv, sky, block, tint, true);
+            emit_box(&mut verts, &mut indices, base, Vec3::new(-0.24, 1.50, -0.24), Vec3::new(0.24, 1.98, 0.24), tile_uv, sky, 12, tint, true);
+            for side in [-1.0f32, 1.0f32] {
+                let arm = base * Mat4::from_translation(Vec3::new(side * 0.36, 1.44, 0.0)) * Mat4::from_rotation_x(-swing * 0.9 * side + 0.55);
+                emit_box(&mut verts, &mut indices, arm, Vec3::new(-0.09, -0.78, -0.09), Vec3::new(0.09, 0.0, 0.09), tile_uv, sky, block, tint, true);
+                let leg = base * Mat4::from_translation(Vec3::new(side * 0.14, 0.78, 0.0)) * Mat4::from_rotation_x(swing * side);
+                emit_box(&mut verts, &mut indices, leg, Vec3::new(-0.10, -0.78, -0.10), Vec3::new(0.10, 0.0, 0.10), tile_uv, sky, block, tint, true);
+            }
+        }
+        EntityRigKind::MagmaBrute => {
+            // Heavy armored Nether/Ash-Forge brute (2.25 blocks tall)
+            emit_box(&mut verts, &mut indices, base, Vec3::new(-0.42, 0.85, -0.24), Vec3::new(0.42, 1.72, 0.24), tile_uv, sky, 10, tint, true);
+            emit_box(&mut verts, &mut indices, base, Vec3::new(-0.30, 1.72, -0.28), Vec3::new(0.30, 2.26, 0.28), tile_uv, sky, 12, tint, true);
+            for side in [-1.0f32, 1.0f32] {
+                let arm = base * Mat4::from_translation(Vec3::new(side * 0.56, 1.68, 0.0)) * Mat4::from_rotation_x(-swing * side);
+                emit_box(&mut verts, &mut indices, arm, Vec3::new(-0.14, -0.92, -0.14), Vec3::new(0.14, 0.0, 0.14), tile_uv, sky, 12, tint, true);
+                let leg = base * Mat4::from_translation(Vec3::new(side * 0.22, 0.85, 0.0)) * Mat4::from_rotation_x(swing * side);
+                emit_box(&mut verts, &mut indices, leg, Vec3::new(-0.15, -0.85, -0.15), Vec3::new(0.15, 0.0, 0.15), tile_uv, sky, block, tint, true);
+            }
+        }
+        EntityRigKind::AshWraith => {
+            // Hovering cloaked caster with orbiting ember shards
+            let hover = (ent.anim_time * 3.0).sin() * 0.14;
+            let body = base * Mat4::from_translation(Vec3::new(0.0, hover, 0.0));
+            emit_box(&mut verts, &mut indices, body, Vec3::new(-0.28, 0.35, -0.22), Vec3::new(0.28, 1.42, 0.22), tile_uv, sky, 14, tint, true);
+            emit_box(&mut verts, &mut indices, body, Vec3::new(-0.22, 1.42, -0.22), Vec3::new(0.22, 1.88, 0.22), tile_uv, sky, 15, tint, true);
+            for k in 0..3 {
+                let a = ent.anim_time * 2.6 + k as f32 * 2.094;
+                let shard = body * Mat4::from_translation(Vec3::new(a.cos() * 0.52, 0.95 + (a * 2.0).sin() * 0.15, a.sin() * 0.52));
+                emit_box(&mut verts, &mut indices, shard, Vec3::splat(-0.08), Vec3::splat(0.08), tile_uv, sky, 15, tint, true);
+            }
+        }
+        EntityRigKind::AshForgeColossus => {
+            // 3.4-block molten obsidian boss titan
+            emit_box(&mut verts, &mut indices, base, Vec3::new(-0.74, 1.15, -0.44), Vec3::new(0.74, 2.58, 0.44), tile_uv, sky, 14, tint, true);
+            emit_box(&mut verts, &mut indices, base, Vec3::new(-0.46, 2.58, -0.44), Vec3::new(0.46, 3.38, 0.44), tile_uv, sky, 15, tint, true);
+            // Crown horns
+            for side in [-1.0f32, 1.0f32] {
+                emit_box(&mut verts, &mut indices, base, Vec3::new(side * 0.36 - 0.10, 3.25, -0.14), Vec3::new(side * 0.36 + 0.10, 3.68, 0.14), tile_uv, sky, 15, tint, true);
+                let arm = base * Mat4::from_translation(Vec3::new(side * 0.98, 2.52, 0.0)) * Mat4::from_rotation_x(-swing * side * 0.85);
+                emit_box(&mut verts, &mut indices, arm, Vec3::new(-0.24, -1.55, -0.24), Vec3::new(0.24, 0.0, 0.24), tile_uv, sky, 14, tint, true);
+                let leg = base * Mat4::from_translation(Vec3::new(side * 0.38, 1.15, 0.0)) * Mat4::from_rotation_x(swing * side * 0.75);
+                emit_box(&mut verts, &mut indices, leg, Vec3::new(-0.26, -1.15, -0.26), Vec3::new(0.26, 0.0, 0.26), tile_uv, sky, 10, tint, true);
+            }
+        }
+        EntityRigKind::Enderman => {
+            // Tall 2.9-block slender void mob
+            emit_box(&mut verts, &mut indices, base, Vec3::new(-0.24, 1.48, -0.14), Vec3::new(0.24, 2.28, 0.14), tile_uv, sky, block, tint, true);
+            emit_box(&mut verts, &mut indices, base, Vec3::new(-0.25, 2.28, -0.25), Vec3::new(0.25, 2.86, 0.25), tile_uv, sky, 12, tint, true);
+            for side in [-1.0f32, 1.0f32] {
+                let arm = base * Mat4::from_translation(Vec3::new(side * 0.32, 2.25, 0.0)) * Mat4::from_rotation_x(-swing * side * 0.85);
+                emit_box(&mut verts, &mut indices, arm, Vec3::new(-0.07, -1.42, -0.07), Vec3::new(0.07, 0.0, 0.07), tile_uv, sky, block, tint, true);
+                let leg = base * Mat4::from_translation(Vec3::new(side * 0.14, 1.48, 0.0)) * Mat4::from_rotation_x(swing * side * 0.9);
+                emit_box(&mut verts, &mut indices, leg, Vec3::new(-0.07, -1.48, -0.07), Vec3::new(0.07, 0.0, 0.07), tile_uv, sky, block, tint, true);
+            }
+        }
+        EntityRigKind::EndCrystal => {
+            // Obsidian pedestal + floating spinning outer glass frame + bright magenta core
+            emit_box(&mut verts, &mut indices, base, Vec3::new(-0.42, 0.0, -0.42), Vec3::new(0.42, 0.26, 0.42), tile_uv, sky, 10, [48, 32, 68, 255], true);
+            let float_y = 0.96 + (ent.anim_time * 2.8).sin() * 0.16;
+            let outer = base
+                * Mat4::from_translation(Vec3::new(0.0, float_y, 0.0))
+                * Mat4::from_rotation_y(ent.anim_time * 1.6)
+                * Mat4::from_rotation_x(ent.anim_time * 0.9);
+            emit_box(&mut verts, &mut indices, outer, Vec3::splat(-0.42), Vec3::splat(0.42), tile_uv, 15, 15, [220, 168, 255, 255], true);
+            let inner = base
+                * Mat4::from_translation(Vec3::new(0.0, float_y, 0.0))
+                * Mat4::from_rotation_y(-ent.anim_time * 2.8)
+                * Mat4::from_rotation_z(ent.anim_time * 2.1);
+            emit_box(&mut verts, &mut indices, inner, Vec3::splat(-0.24), Vec3::splat(0.24), tile_uv, 15, 15, [255, 86, 232, 255], true);
+        }
+        EntityRigKind::EnderDragon => {
+            // Articulated Ender Dragon: torso, neck, horned head/snout, flapping wings, 5-segment tail
+            let flap = (ent.anim_time * 4.6).sin() * 0.52;
+            let outer_flap = (ent.anim_time * 4.6 - 0.6).sin() * 0.38;
+            // Torso
+            emit_box(&mut verts, &mut indices, base, Vec3::new(-0.62, 0.72, -1.25), Vec3::new(0.62, 1.68, 1.05), tile_uv, sky, 10, tint, true);
+            // Spinal ridges
+            for rz in [-0.90f32, -0.35, 0.20, 0.75] {
+                emit_box(&mut verts, &mut indices, base, Vec3::new(-0.08, 1.68, rz - 0.14), Vec3::new(0.08, 1.98, rz + 0.14), tile_uv, sky, 14, tint, true);
+            }
+            // Neck segments + Head + Snout + Horns
+            for seg in 0..3 {
+                let z0 = 1.05 + seg as f32 * 0.44;
+                let y0 = 1.05 + (ent.anim_time * 2.2 + seg as f32 * 0.4).sin() * 0.06;
+                emit_box(&mut verts, &mut indices, base, Vec3::new(-0.24, y0, z0), Vec3::new(0.24, y0 + 0.44, z0 + 0.46), tile_uv, sky, 10, tint, true);
+            }
+            let hy = 1.15 + (ent.anim_time * 2.2 + 1.2).sin() * 0.06;
+            emit_box(&mut verts, &mut indices, base, Vec3::new(-0.42, hy - 0.12, 2.32), Vec3::new(0.42, hy + 0.58, 3.12), tile_uv, sky, 14, tint, true);
+            emit_box(&mut verts, &mut indices, base, Vec3::new(-0.26, hy - 0.10, 3.10), Vec3::new(0.26, hy + 0.26, 3.68), tile_uv, sky, 14, tint, true);
+            for side in [-1.0f32, 1.0f32] {
+                emit_box(&mut verts, &mut indices, base, Vec3::new(side * 0.26 - 0.07, hy + 0.56, 2.40), Vec3::new(side * 0.26 + 0.07, hy + 0.92, 2.75), tile_uv, sky, 12, tint, true);
+                // Flapping inner + outer wing segments
+                let w1 = base * Mat4::from_translation(Vec3::new(side * 0.62, 1.48, 0.25)) * Mat4::from_rotation_z(side * flap);
+                let (ix0, ix1) = if side < 0.0 { (-2.05, 0.0) } else { (0.0, 2.05) };
+                emit_box(&mut verts, &mut indices, w1, Vec3::new(ix0, -0.07, -0.78), Vec3::new(ix1, 0.07, 0.72), tile_uv, sky, 10, tint, true);
+                let w2 = w1 * Mat4::from_translation(Vec3::new(side * 2.02, 0.0, 0.0)) * Mat4::from_rotation_z(side * outer_flap);
+                let (ox0, ox1) = if side < 0.0 { (-1.75, 0.0) } else { (0.0, 1.75) };
+                emit_box(&mut verts, &mut indices, w2, Vec3::new(ox0, -0.05, -0.62), Vec3::new(ox1, 0.05, 0.58), tile_uv, sky, 10, tint, true);
+            }
+            // Undulating 5-segment tail
+            let mut tail_tf = base * Mat4::from_translation(Vec3::new(0.0, 1.15, -1.25));
+            for seg in 0..5 {
+                let sw = ((ent.anim_time * 3.8) + seg as f32 * 0.55).sin() * 0.14;
+                tail_tf = tail_tf * Mat4::from_rotation_y(sw);
+                let r = 0.28 - seg as f32 * 0.036;
+                emit_box(&mut verts, &mut indices, tail_tf, Vec3::new(-r, -r, -0.58), Vec3::new(r, r, 0.0), tile_uv, sky, 10, tint, true);
+                tail_tf = tail_tf * Mat4::from_translation(Vec3::new(0.0, 0.0, -0.56));
+            }
+        }
     }
 
     if ent.hurt_flash > 0.01 {
@@ -1769,7 +1962,27 @@ pub fn build_entity_rig_mesh(
 /// Synthesize a crisp 16x16 textured fallback mob skin when an entity's texture file is absent.
 pub fn make_fallback_mob_texture(entity_name: &str) -> RgbaImage {
     let lower = entity_name.to_ascii_lowercase();
-    let (base, accent): ([u8; 4], [u8; 4]) = if lower.contains("fireball") {
+    let (base, accent): ([u8; 4], [u8; 4]) = if lower.contains("dragon_breath") {
+        ([172, 42, 232, 255], [248, 180, 255, 255])
+    } else if lower.contains("ender_dragon") {
+        ([28, 24, 34, 255], [218, 72, 255, 255])
+    } else if lower.contains("end_crystal") {
+        ([232, 138, 255, 255], [255, 255, 255, 255])
+    } else if lower.contains("ash_forge_colossus") {
+        ([52, 24, 24, 255], [255, 136, 24, 255])
+    } else if lower.contains("magma_brute") {
+        ([74, 30, 22, 255], [255, 152, 34, 255])
+    } else if lower.contains("ash_wraith") {
+        ([42, 36, 40, 255], [255, 108, 24, 255])
+    } else if lower.contains("stone_crawler") {
+        ([96, 98, 106, 255], [235, 162, 48, 255])
+    } else if lower.contains("night_stalker") {
+        ([28, 32, 46, 255], [216, 48, 68, 255])
+    } else if lower.contains("surface_fauna") {
+        ([168, 128, 86, 255], [64, 48, 32, 255])
+    } else if lower.contains("enderman") {
+        ([22, 20, 28, 255], [204, 72, 255, 255])
+    } else if lower.contains("fireball") {
         ([255, 165, 36, 255], [255, 238, 128, 255])
     } else if lower.contains("blaze") {
         ([244, 176, 36, 255], [255, 240, 120, 255])

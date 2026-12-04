@@ -1,15 +1,24 @@
 pub mod audio;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod autotest;
 pub mod config;
 pub mod input;
 pub mod lua_api;
 pub mod network;
 pub use crate::network as net;
+pub mod optimus;
 pub mod paths;
 pub mod physics;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod qa;
 pub mod registry;
 pub mod render;
 pub mod textures;
 pub mod ui;
+#[cfg(target_arch = "wasm32")]
+pub mod web_app;
+#[cfg(target_arch = "wasm32")]
+pub mod web_catalog;
+#[cfg(target_arch = "wasm32")]
+pub mod web_storage;
 pub mod world;

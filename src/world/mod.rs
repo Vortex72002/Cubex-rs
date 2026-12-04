@@ -1,4 +1,5 @@
 pub mod biome;
+pub mod classic_catalog;
 pub mod dimension;
 pub mod end_dim;
 pub mod light;
@@ -7,11 +8,11 @@ pub mod mobs;
 pub mod nether;
 pub mod persistence;
 pub mod portal;
-pub mod progression_catalog;
 pub mod schematic;
 pub mod structures;
 
 pub use biome::{biome_name_at, sample_biome, GenBiome, SEA_LEVEL};
+pub use classic_catalog::{build_classic_textures, register_classic_catalog};
 pub use dimension::{scale_portal_coords, DimensionId};
 pub use end_dim::{
     activate_end_exit_portal, ensure_end_columns, generate_end_chunk, EndPalette, END_PILLAR_RING,
@@ -23,11 +24,9 @@ pub use mobs::{
     NativeMobKind, ProjectileKind, MAX_ACTIVE_MOBS_PER_DIM,
 };
 pub use nether::{
-    generate_ash_forge_chunk, nether_biome_name_at, NetherBiome, NetherPalette,
-    NETHER_CHUNK_Y_RANGE, NETHER_LAVA_LEVEL,
+    nether_biome_name_at, NetherBiome, NetherPalette, NETHER_CHUNK_Y_RANGE, NETHER_LAVA_LEVEL,
 };
 pub use portal::{PortalAxis, PortalFrame};
-pub use progression_catalog::{build_progression_textures, register_progression_catalog};
 pub use structures::{
     ensure_structure_chest_loot, locate_nearest_structure, populate_structure_chests_for_chunk,
     structure_chest_at, LootTableKind, StructureAnchor, StructureKind, StructurePalette,
@@ -52,7 +51,6 @@ pub enum WorldGenType {
     Superflat,
     Amplified,
     Skyblock,
-    Progression3D,
 }
 
 impl WorldGenType {
@@ -62,7 +60,6 @@ impl WorldGenType {
             Self::Superflat => "superflat",
             Self::Amplified => "amplified",
             Self::Skyblock => "skyblock",
-            Self::Progression3D => "progression_3d",
         }
     }
 
@@ -72,7 +69,6 @@ impl WorldGenType {
             Self::Superflat => "Superflat",
             Self::Amplified => "Amplified",
             Self::Skyblock => "Skyblock",
-            Self::Progression3D => "3-Dim Progression",
         }
     }
 
@@ -81,7 +77,6 @@ impl WorldGenType {
             "superflat" | "flat" => Self::Superflat,
             "amplified" => Self::Amplified,
             "skyblock" => Self::Skyblock,
-            "progression_3d" | "progression" | "3d" => Self::Progression3D,
             _ => Self::Default,
         }
     }
@@ -91,8 +86,7 @@ impl WorldGenType {
             Self::Default => Self::Superflat,
             Self::Superflat => Self::Amplified,
             Self::Amplified => Self::Skyblock,
-            Self::Skyblock => Self::Progression3D,
-            Self::Progression3D => Self::Default,
+            Self::Skyblock => Self::Default,
         }
     }
 }

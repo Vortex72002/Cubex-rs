@@ -1,4 +1,4 @@
-name: Release Desktop Builds
+name: Release Cubex-rs Desktop, Mobile & Web Builds
 
 on:
   workflow_dispatch:
@@ -10,40 +10,113 @@ permissions:
   contents: write
 
 jobs:
-  build-macos-arm64:
-    name: Build macOS Apple Silicon (.dmg)
+  build-linux-deb:
+    name: Linux amd64 (.deb)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Install Linux audio and windowing dev libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libasound2-dev \
+            libx11-dev \
+            libxi-dev \
+            libxcursor-dev \
+            libxrandr-dev \
+            libxinerama-dev \
+            libwayland-dev \
+            libxkbcommon-dev \
+            libudev-dev \
+            pkg-config
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install cargo-deb
+        run: cargo install cargo-deb --locked
+
+      - name: Build release binary and Debian package
+        run: |
+          cargo build --release
+          cargo deb --no-build
+          DEB_FILE=$(ls target/debian/cubex-rs_*.deb | head -n 1)
+          cp "$DEB_FILE" Cubex-rs-Linux-amd64.deb
+
+      - name: Upload Linux .deb artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Cubex-rs-Linux-amd64.deb
+          path: Cubex-rs-Linux-amd64.deb
+
+  build-windows-x64:
+    name: Windows x64 (.exe)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Install Rust stable toolchain (Windows x64)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build release binary
+        run: cargo build --release --target x86_64-pc-windows-msvc
+
+      - name: Copy Windows binary
+        shell: pwsh
+        run: Copy-Item "target\x86_64-pc-windows-msvc\release\cubex-rs.exe" "Cubex-rs-Windows-x64.exe"
+
+      - name: Upload Windows .exe artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Cubex-rs-Windows-x64.exe
+          path: Cubex-rs-Windows-x64.exe
+
+  build-macos-universal:
+    name: macOS Universal (.dmg)
     runs-on: macos-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
-      - name: Install Rust toolchain (aarch64-apple-darwin)
+      - name: Install Rust stable toolchain (Apple Silicon + Intel)
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-apple-darwin
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
 
-      - name: Cache Cargo artifacts
+      - name: Cache Rust build artifacts
         uses: Swatinem/rust-cache@v2
-        with:
-          key: macos-arm64
 
-      - name: Build release binary
-        run: cargo build --release --target aarch64-apple-darwin
-
-      - name: Assemble Cubex-rs.app bundle and disk image
+      - name: Build macOS arm64 and x86_64 release binaries
         run: |
-          set -euo pipefail
-          rm -rf Cubex-rs.app dmg_stage Cubex-rs-macOS-arm64.dmg
-          mkdir -p Cubex-rs.app/Contents/MacOS Cubex-rs.app/Contents/Resources
+          cargo build --release --target aarch64-apple-darwin
+          cargo build --release --target x86_64-apple-darwin
 
-          cp target/aarch64-apple-darwin/release/cubex-rs Cubex-rs.app/Contents/MacOS/cubex-rs
-          chmod +x Cubex-rs.app/Contents/MacOS/cubex-rs
+      - name: Package Universal Cubex-rs.app and Cubex-rs-macOS.dmg
+        run: |
+          APP_DIR="Cubex-rs.app"
+          rm -rf "$APP_DIR" Cubex-rs-macOS.dmg dmg_staging
+          mkdir -p "$APP_DIR/Contents/MacOS"
+          mkdir -p "$APP_DIR/Contents/Resources"
 
-          if [ -d assets ]; then
-            cp -R assets Cubex-rs.app/Contents/Resources/assets
-          fi
+          lipo -create \
+            target/aarch64-apple-darwin/release/cubex-rs \
+            target/x86_64-apple-darwin/release/cubex-rs \
+            -output "$APP_DIR/Contents/MacOS/cubex-rs"
+          chmod +x "$APP_DIR/Contents/MacOS/cubex-rs"
+          cp -r assets "$APP_DIR/Contents/Resources/assets"
 
-          cat > Cubex-rs.app/Contents/Info.plist <<'EOF'
+          cat > "$APP_DIR/Contents/Info.plist" << 'EOF'
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
           <plist version="1.0">
@@ -55,91 +128,126 @@ jobs:
             <key>CFBundleIdentifier</key>
             <string>com.vortex.cubex-rs</string>
             <key>CFBundleVersion</key>
-            <string>0.1.0</string>
+            <string>0.3.0</string>
             <key>CFBundleShortVersionString</key>
-            <string>0.1.0</string>
+            <string>0.3.0</string>
             <key>CFBundleExecutable</key>
             <string>cubex-rs</string>
             <key>CFBundlePackageType</key>
             <string>APPL</string>
             <key>LSMinimumSystemVersion</key>
-            <string>11.0</string>
+            <string>12.0</string>
             <key>NSHighResolutionCapable</key>
             <true/>
           </dict>
           </plist>
           EOF
 
-          codesign --force --deep --sign - Cubex-rs.app
-          codesign --verify --deep --strict Cubex-rs.app
+          codesign --force --deep --sign - "$APP_DIR"
 
-          mkdir -p dmg_stage
-          cp -R Cubex-rs.app dmg_stage/
-          ln -s /Applications dmg_stage/Applications
-          hdiutil create -volname "Cubex-rs" -srcfolder dmg_stage -ov -format UDZO Cubex-rs-macOS-arm64.dmg
+          mkdir -p dmg_staging
+          cp -R "$APP_DIR" dmg_staging/
+          ln -s /Applications dmg_staging/Applications
+          hdiutil create \
+            -volname "Cubex-rs" \
+            -srcfolder dmg_staging \
+            -ov \
+            -format UDZO \
+            Cubex-rs-macOS.dmg
 
       - name: Upload macOS .dmg artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Cubex-rs-macOS-arm64
-          path: Cubex-rs-macOS-arm64.dmg
+          name: Cubex-rs-macOS.dmg
+          path: Cubex-rs-macOS.dmg
 
-  build-windows-x64:
-    name: Build Windows x64 (.zip)
-    runs-on: windows-latest
-    defaults:
-      run:
-        shell: pwsh
+  build-android-arm64:
+    name: Android arm64 (.apk)
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
-      - name: Install Rust toolchain (x86_64-pc-windows-msvc)
+      - name: Install Rust stable toolchain (aarch64-linux-android)
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: x86_64-pc-windows-msvc
+          targets: aarch64-linux-android
 
-      - name: Cache Cargo artifacts
+      - name: Cache Rust build artifacts
         uses: Swatinem/rust-cache@v2
-        with:
-          key: windows-x64
 
-      - name: Build release binary
-        run: cargo build --release
-
-      - name: Package Cubex-rs-Windows-x64.zip
+      - name: Setup Android NDK and cargo-apk
         run: |
-          if (Test-Path release_win) { Remove-Item -Recurse -Force release_win }
-          if (Test-Path Cubex-rs-Windows-x64.zip) { Remove-Item -Force Cubex-rs-Windows-x64.zip }
-          New-Item -ItemType Directory -Path release_win | Out-Null
-          Copy-Item target\release\cubex-rs.exe release_win\cubex-rs.exe
-          if (Test-Path assets) {
-            Copy-Item -Recurse assets release_win\assets
-          }
-          Compress-Archive -Path release_win\* -DestinationPath Cubex-rs-Windows-x64.zip -Force
+          NDK_HOME=$(ls -d ${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}/ndk/* | sort -V | tail -n 1)
+          echo "ANDROID_HOME=${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_ROOT=$NDK_HOME" >> "$GITHUB_ENV"
+          cargo install cargo-apk --locked
 
-      - name: Upload Windows .zip artifact
+      - name: Build Android arm64 APK
+        run: |
+          cargo apk build --release
+          APK_FILE=$(find target -type f -name "*.apk" | head -n 1)
+          cp "$APK_FILE" Cubex-rs-Android-arm64.apk
+
+      - name: Upload Android .apk artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Cubex-rs-Windows-x64
-          path: Cubex-rs-Windows-x64.zip
+          name: Cubex-rs-Android-arm64.apk
+          path: Cubex-rs-Android-arm64.apk
+
+  build-web-wasm:
+    name: WebAssembly (.wasm)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Install Rust stable toolchain (wasm32)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install wasm-pack
+        run: curl https://rustwasm.github.io/wasm-pack/installer/init.sh -sSf | sh
+
+      - name: Build and zip WebAssembly bundle
+        run: |
+          wasm-pack build --target web --release --out-dir web/pkg
+          cp -r assets web/assets
+          (cd web && zip -r ../Cubex-rs-Web-WASM.zip .)
+
+      - name: Upload Web WASM zip artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Cubex-rs-Web-WASM.zip
+          path: Cubex-rs-Web-WASM.zip
 
   publish-release:
-    name: Publish GitHub Release
+    name: Attach Artifacts to GitHub Release
     needs:
-      - build-macos-arm64
+      - build-linux-deb
       - build-windows-x64
+      - build-macos-universal
+      - build-android-arm64
+      - build-web-wasm
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
-      - name: Download packaged build artifacts
+      - name: Download all release artifacts
         uses: actions/download-artifact@v4
         with:
-          path: release-assets
-          merge-multiple: true
+          path: release-artifacts
 
-      - name: Attach builds to GitHub Release
+      - name: Collect release files
+        run: |
+          mkdir -p release-files
+          find release-artifacts -type f -exec cp {} release-files/ \;
+          ls -la release-files
+
+      - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          files: release-assets/*
-          generate_release_notes: true
+          files: release-files/*

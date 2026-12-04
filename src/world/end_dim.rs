@@ -27,8 +27,6 @@ pub struct EndPalette {
     pub bedrock: u16,
     pub chorus_stem: u16,
     pub chorus_flower: u16,
-    pub voidite_ore: u16,
-    pub ender_crystal_ore: u16,
     pub dragon_egg: u16,
     pub end_exit_portal: u16,
 }
@@ -44,17 +42,18 @@ impl EndPalette {
             }
             fallback
         };
-        let base_stone = resolve(&["cubex:end_stone", "mcl_core:stone"], CONTENT_AIR);
-        let obsidian = resolve(&["mcl_core:obsidian", "cubex:obsidian_steel_ore"], base_stone);
+        let base_stone = resolve(
+            &["mcl_end:end_stone", "cubex:end_stone", "mcl_core:stone"],
+            CONTENT_AIR,
+        );
+        let obsidian = resolve(&["mcl_core:obsidian"], base_stone);
         let bedrock = resolve(&["mcl_core:bedrock"], obsidian);
         Self {
             end_stone: base_stone,
             obsidian,
             bedrock,
-            chorus_stem: resolve(&["cubex:chorus_stem"], base_stone),
-            chorus_flower: resolve(&["cubex:chorus_flower"], base_stone),
-            voidite_ore: resolve(&["cubex:voidite_ore"], base_stone),
-            ender_crystal_ore: resolve(&["cubex:ender_crystal_ore"], base_stone),
+            chorus_stem: resolve(&["mcl_end:chorus_plant", "cubex:chorus_stem"], base_stone),
+            chorus_flower: resolve(&["mcl_end:chorus_flower", "cubex:chorus_flower"], base_stone),
             dragon_egg: resolve(&["cubex:dragon_egg"], bedrock),
             end_exit_portal: resolve(&["cubex:end_exit_portal"], CONTENT_AIR),
         }
@@ -77,8 +76,8 @@ fn island_noise(x: f32, z: f32, seed: u64) -> f32 {
     ((x * 0.045 + s).sin() * (z * 0.045 - s).cos() + (x * 0.11 - z * 0.09).sin() * 0.45) * 0.68
 }
 
-/// Generate a Dimension 3 (The End) chunk: central Void-stone island, 8 obsidian pillars,
-/// central bedrock exit fountain, spawn platform, and outer Void islands with Voidite & Ender-Crystal ores.
+/// Generate a classic Dimension 3 (The End) chunk: central End Stone island, 8 obsidian pillars,
+/// central bedrock exit fountain, spawn platform, and outer End Stone islands with Chorus plants.
 pub fn generate_end_chunk(
     cpos: IVec3,
     seed: u64,
@@ -133,14 +132,7 @@ pub fn generate_end_chunk(
 
                 if let (Some(top), Some(bot)) = (island_top, island_bottom) {
                     if wy >= bot && wy <= top {
-                        let ore_roll = end_hash3(wx / 2, wy / 2, wz / 2, seed ^ 0x4E44) % 96;
-                        node_id = if wy <= top - 2 && ore_roll == 0 {
-                            palette.voidite_ore
-                        } else if wy <= top - 3 && ore_roll == 1 && dist >= 75.0 {
-                            palette.ender_crystal_ore
-                        } else {
-                            palette.end_stone
-                        };
+                        node_id = palette.end_stone;
                     }
                     // Outer-island chorus plants
                     if outer_wave && wy > top && wy <= top + 6 {
@@ -258,12 +250,12 @@ pub fn ensure_end_columns(
 mod tests {
     use super::*;
     use crate::world::dimension::DimensionId;
-    use crate::world::{register_progression_catalog, Difficulty, Gamerules, WorldGenType};
+    use crate::world::{register_classic_catalog, Difficulty, Gamerules, WorldGenType};
 
     #[test]
     fn end_dim_generates_pillars_fountain_and_exit_portal() {
         let mut reg = EngineRegistries::new();
-        register_progression_catalog(&mut reg);
+        register_classic_catalog(&mut reg);
         let pal = EndPalette::from_registries(&reg);
         let dir = std::env::temp_dir().join("cubex_end_dim_unit_test");
         let _ = std::fs::remove_dir_all(&dir);
@@ -271,7 +263,7 @@ mod tests {
             &dir,
             4242,
             DimensionId::End,
-            WorldGenType::Progression3D,
+            WorldGenType::Default,
             Difficulty::Normal,
             Gamerules::default(),
             "Survival",

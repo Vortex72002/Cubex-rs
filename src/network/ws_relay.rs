@@ -10,9 +10,11 @@ use web_time::Instant;
 
 use crate::network::protocol::{NetPacket, RemotePlayerState, SyncedMobState};
 use crate::world::dimension::DimensionId;
+use crate::network::auth_client::CubexToken;
 use crate::network::relay::{
-    decode_relay_frame, encode_relay_frame, format_relay_invite, normalize_room_code,
-    PrivateServerSessionInfo, RelayEvent, RelayPayload, RelayRole, RelayRoomMeta,
+    decode_hmac_relay_frame, decode_relay_frame, derive_hmac_session_key, encode_hmac_relay_frame,
+    encode_relay_frame, format_relay_invite, generate_client_nonce, normalize_room_code,
+    PrivateServerSessionInfo, RelayEvent, RelayPayload, RelayRole, RelayRoomMeta, ReplayWindow,
     RELAY_KEEPALIVE_INTERVAL,
 };
 
@@ -21,6 +23,7 @@ struct WsControlReply {
     ok: Option<bool>,
     error: Option<String>,
     code: Option<String>,
+    server_nonce: Option<String>,
     seed: Option<u64>,
     world_type: Option<String>,
     spawn_pos: Option<[f32; 3]>,
@@ -82,6 +85,11 @@ pub struct WsRelayClient {
     last_ping: Instant,
     player_name: String,
     left_sent: bool,
+    client_nonce: String,
+    auth_pubkey: String,
+    hmac_key: Option<[u8; 32]>,
+    tx_seq: std::cell::Cell<u64>,
+    rx_replay: ReplayWindow,
     _onopen: Closure<dyn FnMut()>,
     _onmessage: Closure<dyn FnMut(MessageEvent)>,
     _onerror: Closure<dyn FnMut(ErrorEvent)>,
@@ -96,6 +104,8 @@ impl WsRelayClient {
         player_name: String,
         meta: RelayRoomMeta,
         handshake_json: String,
+        client_nonce: String,
+        auth_pubkey: String,
     ) -> anyhow::Result<Self> {
         let ws_url = normalize_ws_relay_url(relay_addr);
         let ws = WebSocket::new(&ws_url)
@@ -162,6 +172,11 @@ impl WsRelayClient {
             last_ping: Instant::now(),
             player_name,
             left_sent: false,
+            client_nonce,
+            auth_pubkey,
+            hmac_key: None,
+            tx_seq: std::cell::Cell::new(1),
+            rx_replay: ReplayWindow::default(),
             _onopen: onopen,
             _onmessage: onmessage,
             _onerror: onerror,
@@ -176,7 +191,22 @@ impl WsRelayClient {
         player_name: &str,
         meta: RelayRoomMeta,
     ) -> anyhow::Result<Self> {
-        let req = serde_json::json!({
+        Self::connect_host_with_auth(relay_addr, secret, room_password, player_name, meta, None)
+    }
+
+    pub fn connect_host_with_auth(
+        relay_addr: &str,
+        secret: &str,
+        room_password: &str,
+        player_name: &str,
+        meta: RelayRoomMeta,
+        cubex_token: Option<&CubexToken>,
+    ) -> anyhow::Result<Self> {
+        let client_nonce = generate_client_nonce();
+        let auth_pubkey = cubex_token
+            .map(|t| t.pubkey.clone())
+            .unwrap_or_else(|| "anon".into());
+        let mut req = serde_json::json!({
             "action": "create_room",
             "secret": secret,
             "room_password": room_password,
@@ -184,7 +214,11 @@ impl WsRelayClient {
             "world_type": meta.world_type,
             "spawn_pos": meta.spawn_pos,
             "player_name": player_name,
+            "client_nonce": client_nonce,
         });
+        if let Some(tok) = cubex_token {
+            req["cubex_token"] = serde_json::to_value(tok)?;
+        }
         Self::open_socket(
             RelayRole::Host,
             relay_addr,
@@ -192,6 +226,8 @@ impl WsRelayClient {
             player_name.to_string(),
             meta,
             req.to_string(),
+            client_nonce,
+            auth_pubkey,
         )
     }
 
@@ -201,13 +237,31 @@ impl WsRelayClient {
         room_password: &str,
         player_name: &str,
     ) -> anyhow::Result<Self> {
+        Self::connect_join_with_auth(relay_addr, room_code, room_password, player_name, None)
+    }
+
+    pub fn connect_join_with_auth(
+        relay_addr: &str,
+        room_code: &str,
+        room_password: &str,
+        player_name: &str,
+        cubex_token: Option<&CubexToken>,
+    ) -> anyhow::Result<Self> {
         let code = normalize_room_code(room_code)?;
-        let req = serde_json::json!({
+        let client_nonce = generate_client_nonce();
+        let auth_pubkey = cubex_token
+            .map(|t| t.pubkey.clone())
+            .unwrap_or_else(|| "anon".into());
+        let mut req = serde_json::json!({
             "action": "join_room",
             "code": code,
             "room_password": room_password,
             "player_name": player_name,
+            "client_nonce": client_nonce,
         });
+        if let Some(tok) = cubex_token {
+            req["cubex_token"] = serde_json::to_value(tok)?;
+        }
         Self::open_socket(
             RelayRole::Client,
             relay_addr,
@@ -215,6 +269,8 @@ impl WsRelayClient {
             player_name.to_string(),
             RelayRoomMeta::default(),
             req.to_string(),
+            client_nonce,
+            auth_pubkey,
         )
     }
 
@@ -267,7 +323,14 @@ impl WsRelayClient {
             return;
         }
         if let Ok(json_bytes) = serde_json::to_vec(payload) {
-            if let Ok(frame) = encode_relay_frame(&self.code, &json_bytes) {
+            let frame_res = if let Some(ref key) = self.hmac_key {
+                let seq = self.tx_seq.get();
+                self.tx_seq.set(seq.wrapping_add(1));
+                encode_hmac_relay_frame(&self.code, key, seq, &json_bytes)
+            } else {
+                encode_relay_frame(&self.code, &json_bytes)
+            };
+            if let Ok(frame) = frame_res {
                 let _ = self.ws.send_with_u8_array(&frame);
             }
         }
@@ -407,7 +470,12 @@ impl WsRelayClient {
 
         let mut events = Vec::new();
         for pkt in drained {
-            if let Some(payload_bytes) = decode_relay_frame(&pkt) {
+            let decoded = if let Some(ref key) = self.hmac_key {
+                decode_hmac_relay_frame(&pkt, key, &mut self.rx_replay)
+            } else {
+                decode_relay_frame(&pkt)
+            };
+            if let Some(payload_bytes) = decoded {
                 if let Ok(rp) = serde_json::from_slice::<RelayPayload>(payload_bytes) {
                     events.push(RelayEvent::Packet(rp.into_net_packet()));
                 }
@@ -422,7 +490,22 @@ impl WsRelayClient {
                     }
                     if !self.ready && ctrl.ok == Some(true) {
                         if let Some(c) = ctrl.code {
-                            self.code = c;
+                            if let Ok(norm) = normalize_room_code(&c) {
+                                self.code = norm;
+                            } else {
+                                self.code = c;
+                            }
+                        }
+                        if let Some(ref sn) = ctrl.server_nonce {
+                            let sn_trim = sn.trim();
+                            if !sn_trim.is_empty() && !self.code.is_empty() {
+                                self.hmac_key = Some(derive_hmac_session_key(
+                                    sn_trim,
+                                    &self.client_nonce,
+                                    &self.code,
+                                    &self.auth_pubkey,
+                                ));
+                            }
                         }
                         if let Some(s) = ctrl.seed {
                             self.meta.seed = s;

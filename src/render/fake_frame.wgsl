@@ -83,16 +83,18 @@ fn fs_fake_frame(in: FsOut) -> @location(0) vec4<f32> {
     }
 
     let t = clamp(u.params.y, 0.0, 1.0);
-    let uv_prev = clamp(in.uv + mv * (1.0 - t), vec2<f32>(0.0), vec2<f32>(1.0));
-    let uv_curr = clamp(in.uv - mv * t, vec2<f32>(0.0), vec2<f32>(1.0));
+    let uv_prev = clamp(in.uv + mv * t, vec2<f32>(0.0), vec2<f32>(1.0));
+    let uv_curr = clamp(in.uv - mv * (1.0 - t), vec2<f32>(0.0), vec2<f32>(1.0));
 
-    // 3x3 neighborhood color-clamp to eliminate shadow/edge ghosting
+    let c_sample = textureSampleLevel(curr_tex, lin_samp, uv_curr, 0.0).rgb;
+
+    // 3x3 neighborhood color-clamp centered on uv_curr to eliminate shadow/edge ghosting
     let texel = vec2<f32>(u.params.z, u.params.w);
-    var min_color = curr_col.rgb;
-    var max_color = curr_col.rgb;
+    var min_color = c_sample;
+    var max_color = c_sample;
     for (var oy = -1; oy <= 1; oy = oy + 1) {
         for (var ox = -1; ox <= 1; ox = ox + 1) {
-            let suv = clamp(in.uv + vec2<f32>(f32(ox), f32(oy)) * texel, vec2<f32>(0.0), vec2<f32>(1.0));
+            let suv = clamp(uv_curr + vec2<f32>(f32(ox), f32(oy)) * texel, vec2<f32>(0.0), vec2<f32>(1.0));
             let srgb = textureSampleLevel(curr_tex, lin_samp, suv, 0.0).rgb;
             min_color = min(min_color, srgb);
             max_color = max(max_color, srgb);
@@ -101,11 +103,10 @@ fn fs_fake_frame(in: FsOut) -> @location(0) vec4<f32> {
 
     let raw_prev = textureSampleLevel(prev_tex, lin_samp, uv_prev, 0.0).rgb;
     let p_sample = clamp(raw_prev, min_color, max_color);
-    let c_sample = textureSampleLevel(curr_tex, lin_samp, uv_curr, 0.0).rgb;
     let blended = mix(p_sample, c_sample, t);
 
-    let diff = length(p_sample - curr_col.rgb);
+    let diff = length(p_sample - c_sample);
     let stability = clamp(1.0 - smoothstep(0.24, 0.72, diff), 0.15, 1.0);
-    let final_rgb = mix(curr_col.rgb, blended, stability);
+    let final_rgb = mix(c_sample, blended, stability);
     return vec4<f32>(final_rgb, 1.0);
 }

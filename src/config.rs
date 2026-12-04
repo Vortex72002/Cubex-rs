@@ -368,8 +368,12 @@ pub struct EngineSettings {
     pub touch_controls: bool,
     pub touch_sensitivity: f32,
     pub relay_address: String,
+    #[serde(default)]
     pub relay_secret: String,
+    #[serde(default)]
     pub relay_enable_wan_tunnel: bool,
+    #[serde(default = "default_auth_server_url")]
+    pub auth_server_url: String,
     #[serde(default)]
     pub optimus_cpu_profile: CpuProfileId,
     #[serde(default)]
@@ -378,6 +382,20 @@ pub struct EngineSettings {
     pub optimus_cpu_assist: CpuAssistMode,
     #[serde(default)]
     pub optimus_fake_frame: FakeFrameMode,
+}
+
+fn default_auth_server_url() -> String {
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Ok(url) = std::env::var("CUBEX_AUTH_URL") {
+        let trimmed = url.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+    }
+    option_env!("CUBEX_AUTH_URL")
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(crate::network::auth_client::DEFAULT_AUTH_URL)
+        .to_string()
 }
 
 impl Default for EngineSettings {
@@ -451,8 +469,9 @@ impl Default for EngineSettings {
             touch_controls: false,
             touch_sensitivity: 1.0,
             relay_address: "192.168.0.146:30000".into(),
-            relay_secret: "vortex-friends-only".into(),
+            relay_secret: String::new(),
             relay_enable_wan_tunnel: false,
+            auth_server_url: default_auth_server_url(),
             optimus_cpu_profile: CpuProfileId::Auto,
             optimus_gpu_profile: GpuProfileId::Auto,
             optimus_cpu_assist: CpuAssistMode::Auto,
@@ -674,10 +693,9 @@ impl EngineSettings {
             if !loaded.relay_address.trim().is_empty() {
                 self.relay_address = loaded.relay_address;
             }
-            if !loaded.relay_secret.trim().is_empty() {
-                self.relay_secret = loaded.relay_secret;
-            }
+            self.relay_secret = loaded.relay_secret;
             self.relay_enable_wan_tunnel = loaded.relay_enable_wan_tunnel;
+            self.auth_server_url = loaded.auth_server_url;
             self.optimus_cpu_profile = loaded.optimus_cpu_profile;
             self.optimus_gpu_profile = loaded.optimus_gpu_profile;
             self.optimus_cpu_assist = loaded.optimus_cpu_assist;
@@ -784,8 +802,9 @@ impl MinetestConfig {
         m.insert("cubex_p2_skin".into(), "default".into());
         m.insert("cubex_touch_sens".into(), "1.00".into());
         m.insert("cubex_relay_address".into(), "192.168.0.146:30000".into());
-        m.insert("cubex_relay_secret".into(), "vortex-friends-only".into());
+        m.insert("cubex_relay_secret".into(), "".into());
         m.insert("cubex_relay_wan_tunnel".into(), "false".into());
+        m.insert("cubex_auth_url".into(), default_auth_server_url());
         m.insert("cubex_optimus_cpu_profile".into(), "auto".into());
         m.insert("cubex_optimus_gpu_profile".into(), "auto".into());
         m.insert("cubex_optimus_cpu_assist".into(), "auto".into());
@@ -980,11 +999,12 @@ impl MinetestConfig {
             }
         }
         if let Some(rs) = self.get("cubex_relay_secret") {
-            if !rs.trim().is_empty() {
-                es.relay_secret = rs.trim().to_string();
-            }
+            es.relay_secret = rs.trim().to_string();
         }
         es.relay_enable_wan_tunnel = self.get_bool("cubex_relay_wan_tunnel", false);
+        if let Some(au) = self.get("cubex_auth_url") {
+            es.auth_server_url = au.trim().to_string();
+        }
         if let Some(v) = self.get("cubex_optimus_cpu_profile") {
             es.optimus_cpu_profile = CpuProfileId::from_str_loose(v);
         }
@@ -1076,6 +1096,7 @@ impl MinetestConfig {
         self.set("cubex_relay_address", &es.relay_address);
         self.set("cubex_relay_secret", &es.relay_secret);
         self.set("cubex_relay_wan_tunnel", es.relay_enable_wan_tunnel);
+        self.set("cubex_auth_url", &es.auth_server_url);
         self.set("cubex_optimus_cpu_profile", es.optimus_cpu_profile.as_str());
         self.set("cubex_optimus_gpu_profile", es.optimus_gpu_profile.as_str());
         self.set("cubex_optimus_cpu_assist", es.optimus_cpu_assist.as_str());
@@ -1287,12 +1308,17 @@ mod tests {
 
         let mut es = EngineSettings::default();
         assert_eq!(es.relay_address, "192.168.0.146:30000");
-        assert_eq!(es.relay_secret, "vortex-friends-only");
+        assert_eq!(es.relay_secret, "");
+        assert_eq!(
+            es.auth_server_url,
+            crate::network::auth_client::DEFAULT_AUTH_URL
+        );
         assert!(!es.relay_enable_wan_tunnel);
 
         es.relay_address = "192.168.0.200:31234".into();
         es.relay_secret = "custom-secret".into();
         es.relay_enable_wan_tunnel = true;
+        es.auth_server_url = "https://auth.example.test".into();
         es.save_toml(&toml_path).unwrap();
 
         let mut overlaid = EngineSettings::default();
@@ -1300,6 +1326,7 @@ mod tests {
         assert_eq!(overlaid.relay_address, "192.168.0.200:31234");
         assert_eq!(overlaid.relay_secret, "custom-secret");
         assert!(overlaid.relay_enable_wan_tunnel);
+        assert_eq!(overlaid.auth_server_url, "https://auth.example.test");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

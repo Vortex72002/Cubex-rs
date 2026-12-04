@@ -13,8 +13,8 @@ use crate::registry::{
 };
 use crate::world::light::relight_around_pos;
 use crate::world::portal::{
-    extinguish_portal_around, is_ash_portal_frame, is_end_portal_frame, is_obsidian,
-    is_portal_igniter, try_ignite_ash_portal, try_ignite_end_portal, try_ignite_portal,
+    extinguish_portal_around, is_end_portal_frame, is_obsidian, is_portal_igniter,
+    try_ignite_end_portal, try_ignite_portal,
 };
 use crate::world::{DimensionId, WorldStore};
 
@@ -1495,9 +1495,11 @@ pub fn try_interact_or_place(
         }
     }
 
-    // 3. Pre-Lua Portal Ignition (Obsidian, Ash-Forge Frame, and End Portal Ring)
+    // 3. Pre-Lua Portal Ignition (Obsidian Nether Portal and End Portal Ring)
     if let Some(ref hname) = held_name {
-        if hname == "cubex:eye_of_ender" && is_end_portal_frame(under_id, registries) {
+        if (hname == "cubex:eye_of_ender" || hname == "mcl_end:ender_eye")
+            && is_end_portal_frame(under_id, registries)
+        {
             if let Some(center) = try_ignite_end_portal(world, registries, hit.under) {
                 if !creative {
                     let ps = player_state.write();
@@ -1519,25 +1521,15 @@ pub fn try_interact_or_place(
                 };
             }
         }
-        if is_portal_igniter(hname)
-            && (is_obsidian(under_id, registries) || is_ash_portal_frame(under_id, registries))
-        {
-            let ignited_origin = if is_ash_portal_frame(under_id, registries) && hname == "cubex:ash_igniter" {
-                try_ignite_ash_portal(world, registries, hit.above)
-            } else {
-                try_ignite_portal(world, registries, hit.above)
-                    .map(|f| f.origin)
-                    .or_else(|| try_ignite_ash_portal(world, registries, hit.above))
-            };
+        if is_portal_igniter(hname) && is_obsidian(under_id, registries) {
+            let ignited_origin = try_ignite_portal(world, registries, hit.above).map(|f| f.origin);
             if let Some(origin) = ignited_origin {
                 if !creative {
                     let ps = player_state.write();
                     let mut mg = ps.meta.write();
                     if let Some(main) = mg.inventories.get_mut("main") {
                         if let Some(slot) = main.get_mut(slot_idx) {
-                            if hname.to_ascii_lowercase().contains("fire_charge")
-                                || hname == "cubex:ash_igniter"
-                            {
+                            if hname.to_ascii_lowercase().contains("fire_charge") {
                                 if slot.count > 1 {
                                     slot.count -= 1;
                                 } else {

@@ -162,6 +162,23 @@ pub fn paint_private_server_panel(
 
                         ui.add_space(6.0);
                         ui.label(
+                            RichText::new("Auth Server URL (Optional):")
+                                .size(13.0)
+                                .color(Color32::WHITE),
+                        );
+                        if ui
+                            .add(
+                                egui::TextEdit::singleline(&mut settings.auth_server_url)
+                                    .desired_width(inner_w - 28.0)
+                                    .hint_text(crate::network::auth_client::DEFAULT_AUTH_URL),
+                            )
+                            .changed()
+                        {
+                            action = PrivateServerAction::ApplySettings;
+                        }
+
+                        ui.add_space(6.0);
+                        ui.label(
                             RichText::new("Server Secret Key:")
                                 .size(13.0)
                                 .color(Color32::WHITE),
@@ -469,19 +486,17 @@ pub fn paint_private_server_panel(
                     .inner_margin(egui::Margin::same(12))
                     .show(ui, |ui| {
                         ui.label(
-                            RichText::new("Paste Invite Code (<host>:<port>#CBX-<CODE>):")
-                                .size(13.5)
-                                .strong()
-                                .color(Color32::WHITE),
+                            RichText::new(
+                                "Paste Invite Code (CBX-<CODE> or <host>:<port>#CBX-<CODE>):",
+                            )
+                            .size(13.5)
+                            .strong()
+                            .color(Color32::WHITE),
                         );
                         ui.add(
                             egui::TextEdit::singleline(&mut state.join_invite_input)
                                 .desired_width(inner_w - 28.0)
-                                .hint_text(if cfg!(target_arch = "wasm32") {
-                                    "ws://192.168.0.146:8080#CBX-A1B2C3"
-                                } else {
-                                    "192.168.0.146:30000#CBX-A1B2C3"
-                                }),
+                                .hint_text("CBX-A1B2C3  or  host:port#CBX-A1B2C3"),
                         );
 
                         if !state.join_invite_input.trim().is_empty() {
@@ -496,11 +511,27 @@ pub fn paint_private_server_panel(
                                     );
                                 }
                                 Err(e) => {
-                                    ui.label(
-                                        RichText::new(format!("Invite format: {e}"))
+                                    let bare = state.join_invite_input.trim().trim_start_matches('#');
+                                    if let Ok(code) = normalize_room_code(bare) {
+                                        let mode_txt = if !settings.auth_server_url.trim().is_empty() {
+                                            "Auth Directory Lookup"
+                                        } else {
+                                            "Default Relay"
+                                        };
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "{mode_txt} -> Room: CBX-{code}"
+                                            ))
                                             .size(12.0)
-                                            .color(Color32::from_rgb(255, 185, 95)),
-                                    );
+                                            .color(Color32::from_rgb(130, 245, 145)),
+                                        );
+                                    } else {
+                                        ui.label(
+                                            RichText::new(format!("Invite format: {e}"))
+                                                .size(12.0)
+                                                .color(Color32::from_rgb(255, 185, 95)),
+                                        );
+                                    }
                                 }
                             }
                         }
@@ -540,6 +571,23 @@ pub fn paint_private_server_panel(
                                 .desired_width(inner_w - 28.0)
                                 .hint_text("Leave blank if room has no password"),
                         );
+
+                        ui.add_space(6.0);
+                        ui.label(
+                            RichText::new("Auth Server URL (Optional):")
+                                .size(13.0)
+                                .color(Color32::WHITE),
+                        );
+                        if ui
+                            .add(
+                                egui::TextEdit::singleline(&mut settings.auth_server_url)
+                                    .desired_width(inner_w - 28.0)
+                                    .hint_text(crate::network::auth_client::DEFAULT_AUTH_URL),
+                            )
+                            .changed()
+                        {
+                            action = PrivateServerAction::ApplySettings;
+                        }
                     });
 
                 ui.add_space(10.0);
@@ -580,22 +628,56 @@ pub fn paint_private_server_panel(
                                 };
                             }
                             Err(e) => {
-                                state.local_error = Some(e.to_string());
+                                let bare = invite_txt.trim_start_matches('#');
+                                if let Ok(code) = normalize_room_code(bare) {
+                                    let fallback_addr = if settings.auth_server_url.trim().is_empty()
+                                    {
+                                        settings.relay_address.trim().to_string()
+                                    } else {
+                                        String::new()
+                                    };
+                                    action = PrivateServerAction::JoinRoom {
+                                        relay_addr: fallback_addr,
+                                        code,
+                                        room_password: state.join_room_password.clone(),
+                                    };
+                                } else {
+                                    state.local_error = Some(e.to_string());
+                                }
                             }
                         }
                     } else {
-                        let raw_addr = if state.manual_relay_addr.trim().is_empty() {
-                            settings.relay_address.trim()
-                        } else {
-                            state.manual_relay_addr.trim()
-                        };
+                        let manual_addr = state.manual_relay_addr.trim();
+                        let auth_configured = !settings.auth_server_url.trim().is_empty();
                         match normalize_room_code(&state.manual_room_code) {
-                            Ok(code) if !raw_addr.is_empty() => {
-                                let relay_addr = if raw_addr.contains(':') {
-                                    raw_addr.to_string()
-                                } else {
-                                    format!("{raw_addr}:30000")
+                            Ok(code) if !manual_addr.is_empty() => {
+                                let relay_addr =
+                                    if cfg!(target_arch = "wasm32") || manual_addr.contains(':') {
+                                        manual_addr.to_string()
+                                    } else {
+                                        format!("{manual_addr}:30000")
+                                    };
+                                action = PrivateServerAction::JoinRoom {
+                                    relay_addr,
+                                    code,
+                                    room_password: state.join_room_password.clone(),
                                 };
+                            }
+                            Ok(code) if auth_configured => {
+                                action = PrivateServerAction::JoinRoom {
+                                    relay_addr: String::new(),
+                                    code,
+                                    room_password: state.join_room_password.clone(),
+                                };
+                            }
+                            Ok(code) if !settings.relay_address.trim().is_empty() => {
+                                let raw_addr = settings.relay_address.trim();
+                                let relay_addr =
+                                    if cfg!(target_arch = "wasm32") || raw_addr.contains(':') {
+                                        raw_addr.to_string()
+                                    } else {
+                                        format!("{raw_addr}:30000")
+                                    };
                                 action = PrivateServerAction::JoinRoom {
                                     relay_addr,
                                     code,
@@ -603,8 +685,10 @@ pub fn paint_private_server_panel(
                                 };
                             }
                             Ok(_) => {
-                                state.local_error =
-                                    Some("Enter a relay address or paste a combined invite code".into());
+                                state.local_error = Some(
+                                    "Enter a relay address, auth URL, or paste a combined invite code"
+                                        .into(),
+                                );
                             }
                             Err(e) => {
                                 state.local_error = Some(e.to_string());

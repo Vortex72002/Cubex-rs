@@ -88,15 +88,6 @@ pub fn is_obsidian(id: u16, reg: &EngineRegistries) -> bool {
 }
 
 #[inline]
-pub fn is_ash_portal_frame(id: u16, reg: &EngineRegistries) -> bool {
-    if id == CONTENT_AIR || id == CONTENT_IGNORE {
-        return false;
-    }
-    let name = reg.get_name_from_content_id(id);
-    name == "cubex:ash_portal_frame" || is_obsidian(id, reg)
-}
-
-#[inline]
 pub fn is_end_portal_frame(id: u16, reg: &EngineRegistries) -> bool {
     if id == CONTENT_AIR || id == CONTENT_IGNORE {
         return false;
@@ -111,9 +102,7 @@ pub fn is_nether_portal_node(id: u16, reg: &EngineRegistries) -> bool {
         return false;
     }
     let name = reg.get_name_from_content_id(id);
-    name == NETHER_PORTAL_NODE_ID
-        || name == "mcl_portals:portal"
-        || name == "cubex:ash_portal"
+    name == NETHER_PORTAL_NODE_ID || name == "mcl_portals:portal"
 }
 
 #[inline]
@@ -137,9 +126,7 @@ pub fn is_end_exit_portal_node(id: u16, reg: &EngineRegistries) -> bool {
 #[inline]
 pub fn is_portal_igniter(item_name: &str) -> bool {
     let lower = item_name.trim().to_ascii_lowercase();
-    lower.contains("flint_and_steel")
-        || lower.contains("fire_charge")
-        || lower == "cubex:ash_igniter"
+    lower.contains("flint_and_steel") || lower.contains("fire_charge")
 }
 
 #[inline]
@@ -292,68 +279,8 @@ pub fn try_ignite_portal(
     Some(frame)
 }
 
-/// Ignites a Dimension 2 Ash-Forge Portal frame (`cubex:ash_portal_frame` or obsidian) with `cubex:ash_portal`.
-pub fn try_ignite_ash_portal(
-    world: &WorldStore,
-    reg: &EngineRegistries,
-    seed_pos: IVec3,
-) -> Option<IVec3> {
-    let ash_id = reg.get_content_id("cubex:ash_portal");
-    if ash_id == crate::registry::CONTENT_UNKNOWN {
-        return try_ignite_portal(world, reg, seed_pos).map(|f| f.origin);
-    }
-    // Try standard frame detection with `cubex:ash_portal_frame` or obsidian
-    for axis in [PortalAxis::X, PortalAxis::Z] {
-        let step_h = axis.step_horiz();
-        for base_off in -4..=4 {
-            for y_off in -4..=0 {
-                let origin = seed_pos + step_h * base_off + IVec3::Y * y_off;
-                let mut valid = true;
-                for x in 0..5 {
-                    if !is_ash_portal_frame(world.get_node(origin + step_h * x).0, reg)
-                        || !is_ash_portal_frame(
-                            world.get_node(origin + step_h * x + IVec3::Y * 4).0,
-                            reg,
-                        )
-                    {
-                        valid = false;
-                        break;
-                    }
-                }
-                if !valid {
-                    continue;
-                }
-                for y in 1..4 {
-                    if !is_ash_portal_frame(world.get_node(origin + IVec3::Y * y).0, reg)
-                        || !is_ash_portal_frame(
-                            world.get_node(origin + step_h * 4 + IVec3::Y * y).0,
-                            reg,
-                        )
-                    {
-                        valid = false;
-                        break;
-                    }
-                }
-                if !valid {
-                    continue;
-                }
-                let p2 = axis.param2();
-                for x in 1..4 {
-                    for y in 1..4 {
-                        let p = origin + step_h * x + IVec3::Y * y;
-                        world.set_node(p, ash_id, 0, p2);
-                        world.mark_priority_dirty_with_neighbors(p);
-                        relight_around_pos(world, p, reg);
-                    }
-                }
-                return Some(origin);
-            }
-        }
-    }
-    None
-}
-
-/// Ignites a 3x3 End Portal ring when `cubex:eye_of_ender` is used on `cubex:end_portal_frame`.
+/// Ignites a 3x3 End Portal ring when an Eye of Ender (`mcl_end:ender_eye` / `cubex:eye_of_ender`)
+/// is used on `mcl_portals:portal_end_frame` / `cubex:end_portal_frame`.
 pub fn try_ignite_end_portal(
     world: &WorldStore,
     reg: &EngineRegistries,

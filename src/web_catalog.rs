@@ -1298,8 +1298,10 @@ pub fn build_web_registries_and_atlas() -> (EngineRegistries, TextureAtlas) {
         raw.insert("carterpcs.png".into(), img.to_rgba8());
     }
 
-    crate::world::register_progression_catalog(&mut reg);
-    raw.extend(crate::world::build_progression_textures());
+    crate::world::register_classic_catalog(&mut reg);
+    for (k, v) in crate::world::build_classic_textures() {
+        raw.entry(k).or_insert(v);
+    }
 
     let preloaded = PreloadedTextures {
         files: HashMap::new(),

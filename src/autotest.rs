@@ -4283,7 +4283,7 @@ mod tests {
 
     #[test]
     fn parse_autotest_args_handles_valid_and_invalid_flags() {
-        let none_args = vec!["cubex-rs".into(), "--dedicated".into()];
+        let none_args = vec!["cubex-rs".into(), "--help".into()];
         assert!(parse_autotest_args(&none_args).unwrap().is_none());
 
         let default_args = vec![

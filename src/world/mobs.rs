@@ -19,12 +19,6 @@ pub enum NativeMobKind {
     WitherSkeleton,
     MagmaCube,
     Guardian,
-    SurfaceFauna,
-    StoneCrawler,
-    NightStalker,
-    MagmaBrute,
-    AshWraith,
-    AshForgeColossus,
     Enderman,
     EndCrystal,
     EnderDragon,
@@ -32,17 +26,12 @@ pub enum NativeMobKind {
 
 impl NativeMobKind {
     pub fn is_boss_or_crystal(self) -> bool {
-        matches!(
-            self,
-            Self::AshForgeColossus | Self::EndCrystal | Self::EnderDragon
-        )
+        matches!(self, Self::EndCrystal | Self::EnderDragon)
     }
 
     pub fn dimension(self) -> DimensionId {
         match self {
-            Self::Guardian | Self::SurfaceFauna | Self::StoneCrawler | Self::NightStalker => {
-                DimensionId::Overworld
-            }
+            Self::Guardian => DimensionId::Overworld,
             Self::Enderman | Self::EndCrystal | Self::EnderDragon => DimensionId::End,
             _ => DimensionId::Nether,
         }
@@ -56,12 +45,6 @@ impl NativeMobKind {
             Self::WitherSkeleton => "mobs_mc:witherskeleton",
             Self::MagmaCube => "mobs_mc:magma_cube",
             Self::Guardian => "mobs_mc:guardian",
-            Self::SurfaceFauna => "cubex:surface_fauna",
-            Self::StoneCrawler => "cubex:stone_crawler",
-            Self::NightStalker => "cubex:night_stalker",
-            Self::MagmaBrute => "cubex:magma_brute",
-            Self::AshWraith => "cubex:ash_wraith",
-            Self::AshForgeColossus => "cubex:ash_forge_colossus",
             Self::Enderman => "cubex:enderman",
             Self::EndCrystal => "cubex:end_crystal",
             Self::EnderDragon => "cubex:ender_dragon",
@@ -76,12 +59,6 @@ impl NativeMobKind {
             "mobs_mc:witherskeleton" => Some(Self::WitherSkeleton),
             "mobs_mc:magma_cube" => Some(Self::MagmaCube),
             "mobs_mc:guardian" => Some(Self::Guardian),
-            "cubex:surface_fauna" => Some(Self::SurfaceFauna),
-            "cubex:stone_crawler" => Some(Self::StoneCrawler),
-            "cubex:night_stalker" => Some(Self::NightStalker),
-            "cubex:magma_brute" => Some(Self::MagmaBrute),
-            "cubex:ash_wraith" => Some(Self::AshWraith),
-            "cubex:ash_forge_colossus" => Some(Self::AshForgeColossus),
             "cubex:enderman" => Some(Self::Enderman),
             "cubex:end_crystal" => Some(Self::EndCrystal),
             "cubex:ender_dragon" => Some(Self::EnderDragon),
@@ -101,12 +78,6 @@ impl NativeMobKind {
                 _ => 4,
             },
             Self::Guardian => 30,
-            Self::SurfaceFauna => 12,
-            Self::StoneCrawler => 18,
-            Self::NightStalker => 22,
-            Self::MagmaBrute => 34,
-            Self::AshWraith => 24,
-            Self::AshForgeColossus => 300,
             Self::Enderman => 40,
             Self::EndCrystal => 1,
             Self::EnderDragon => 200,
@@ -128,12 +99,6 @@ impl NativeMobKind {
                 [-half, 0.0, -half, half, half * 2.0, half]
             }
             Self::Guardian => [-0.45, 0.0, -0.45, 0.45, 0.90, 0.45],
-            Self::SurfaceFauna => [-0.42, 0.0, -0.42, 0.42, 1.25, 0.42],
-            Self::StoneCrawler => [-0.52, 0.0, -0.52, 0.52, 0.78, 0.52],
-            Self::NightStalker => [-0.36, 0.0, -0.36, 0.36, 1.95, 0.36],
-            Self::MagmaBrute => [-0.50, 0.0, -0.50, 0.50, 2.25, 0.50],
-            Self::AshWraith => [-0.42, 0.0, -0.42, 0.42, 1.90, 0.42],
-            Self::AshForgeColossus => [-0.95, 0.0, -0.95, 0.95, 3.40, 0.95],
             Self::Enderman => [-0.35, 0.0, -0.35, 0.35, 2.90, 0.35],
             Self::EndCrystal => [-0.75, 0.0, -0.75, 0.75, 1.50, 0.75],
             Self::EnderDragon => [-2.2, 0.0, -2.2, 2.2, 2.6, 2.2],
@@ -154,12 +119,6 @@ impl NativeMobKind {
             Self::WitherSkeleton => "mobs_mc_wither_skeleton.png",
             Self::MagmaCube => "mobs_mc_magmacube.png",
             Self::Guardian => "mobs_mc_guardian.png",
-            Self::SurfaceFauna => "cubex_surface_fauna.png",
-            Self::StoneCrawler => "cubex_stone_crawler.png",
-            Self::NightStalker => "cubex_night_stalker.png",
-            Self::MagmaBrute => "cubex_magma_brute.png",
-            Self::AshWraith => "cubex_ash_wraith.png",
-            Self::AshForgeColossus => "cubex_ash_forge_colossus.png",
             Self::Enderman => "cubex_enderman.png",
             Self::EndCrystal => "cubex_end_crystal.png",
             Self::EnderDragon => "cubex_ender_dragon.png",
@@ -179,7 +138,6 @@ pub enum MobAiState {
 pub enum ProjectileKind {
     BlazeFireball,
     GhastFireball,
-    EmberVolley,
     DragonBreath,
 }
 
@@ -341,8 +299,6 @@ pub struct MobManager {
     pub projectiles: Vec<MobProjectile>,
     spawn_timer: f32,
     rng_state: u64,
-    pub colossus_spawned: bool,
-    pub colossus_defeated: bool,
     pub dragon_spawned: bool,
     pub dragon_defeated: bool,
     pub destroyed_pillars: u8,
@@ -362,8 +318,6 @@ impl MobManager {
             projectiles: Vec::new(),
             spawn_timer: 0.4,
             rng_state: splitmix64(seed | 1),
-            colossus_spawned: false,
-            colossus_defeated: false,
             dragon_spawned: false,
             dragon_defeated: false,
             destroyed_pillars: 0,
@@ -374,8 +328,6 @@ impl MobManager {
         self.mobs.clear();
         self.projectiles.clear();
         self.spawn_timer = 0.4;
-        self.colossus_spawned = false;
-        self.colossus_defeated = false;
         self.dragon_spawned = false;
         self.dragon_defeated = false;
         self.destroyed_pillars = 0;
@@ -600,48 +552,12 @@ impl MobManager {
                 let cnt = 1 + (self.next_rand_u64() % 2) as u16;
                 out.push(format!("mcl_ocean:prismarine_shard {cnt}"));
             }
-            NativeMobKind::SurfaceFauna => {
-                out.push("mcl_mobitems:leather 1".into());
-                out.push("mcl_mobitems:beef 1".into());
-            }
-            NativeMobKind::StoneCrawler => {
-                out.push("cubex:copper_ingot 1".into());
-                if self.next_rand_u64() % 3 == 0 {
-                    out.push("cubex:rift_quartz 1".into());
-                }
-            }
-            NativeMobKind::NightStalker => {
-                out.push("cubex:amber_gem 1".into());
-                if self.next_rand_u64() % 4 == 0 {
-                    out.push("cubex:ender_pearl 1".into());
-                }
-            }
-            NativeMobKind::MagmaBrute => {
-                out.push("cubex:ignis_ingot 1".into());
-                if self.next_rand_u64() % 2 == 0 {
-                    out.push("cubex:obsidian_steel_ingot 1".into());
-                }
-            }
-            NativeMobKind::AshWraith => {
-                out.push("cubex:ignis_ingot 1".into());
-                out.push("mcl_mobitems:blaze_rod 1".into());
-            }
-            NativeMobKind::AshForgeColossus => {
-                out.push("cubex:ashen_core 1".into());
-                out.push("cubex:ignis_ingot 3".into());
-                out.push("cubex:obsidian_steel_ingot 2".into());
-            }
             NativeMobKind::Enderman => {
-                out.push("cubex:ender_pearl 1".into());
-                if self.next_rand_u64() % 3 == 0 {
-                    out.push("cubex:ender_crystal_shard 1".into());
-                }
+                out.push("mcl_throwing:ender_pearl 1".into());
             }
             NativeMobKind::EndCrystal => {}
             NativeMobKind::EnderDragon => {
                 out.push("cubex:dragon_egg 1".into());
-                out.push("cubex:voidite_ingot 3".into());
-                out.push("cubex:ender_crystal_shard 2".into());
             }
         }
         out
@@ -655,10 +571,8 @@ impl MobManager {
             NativeMobKind::WitherSkeleton => "mobs_mc_skeleton_hurt",
             NativeMobKind::MagmaCube => "mobs_mc_magma_cube_small",
             NativeMobKind::Guardian => "mobs_mc_guardian_hurt",
-            NativeMobKind::AshForgeColossus | NativeMobKind::MagmaBrute => "mobs_mc_blaze_hurt",
             NativeMobKind::EnderDragon | NativeMobKind::Enderman => "mobs_mc_zombiepig_hurt",
             NativeMobKind::EndCrystal => "tnt_explode",
-            _ => "player_damage",
         }
     }
 
@@ -670,11 +584,8 @@ impl MobManager {
             NativeMobKind::WitherSkeleton => "mobs_mc_skeleton_hurt",
             NativeMobKind::MagmaCube => "mobs_mc_magma_cube_big",
             NativeMobKind::Guardian => "mobs_mc_guardian_death",
-            NativeMobKind::AshForgeColossus
-            | NativeMobKind::EndCrystal
-            | NativeMobKind::EnderDragon => "tnt_explode",
-            NativeMobKind::AshWraith | NativeMobKind::MagmaBrute => "mobs_mc_blaze_died",
-            _ => "mobs_mc_zombiepig_death",
+            NativeMobKind::EndCrystal | NativeMobKind::EnderDragon => "tnt_explode",
+            NativeMobKind::Enderman => "mobs_mc_zombiepig_death",
         }
     }
 
@@ -840,9 +751,6 @@ impl MobManager {
                     }
                 }
             }
-            if dead.kind == NativeMobKind::AshForgeColossus {
-                self.colossus_defeated = true;
-            }
             if dead.kind == NativeMobKind::EnderDragon {
                 self.dragon_defeated = true;
             }
@@ -883,10 +791,10 @@ impl MobManager {
         ow_world: &WorldStore,
         nw_world: &WorldStore,
         end_world: Option<&WorldStore>,
-        world_type: WorldGenType,
+        _world_type: WorldGenType,
         reg: &EngineRegistries,
     ) {
-        // 1. Nether & Ash-Forge Mobs
+        // 1. Classic Nether Mobs
         let nw_players: Vec<&MobPlayerInput> = players
             .iter()
             .filter(|p| p.alive && p.dimension == DimensionId::Nether)
@@ -918,13 +826,7 @@ impl MobManager {
 
                 let biome = sample_nether_biome(sx, sz, nw_world.seed);
                 let roll = self.next_rand_u64() % 100;
-                let (kind, size, want_air_high) = if world_type == WorldGenType::Progression3D && roll < 48 {
-                    if roll < 26 {
-                        (NativeMobKind::MagmaBrute, 1, false)
-                    } else {
-                        (NativeMobKind::AshWraith, 1, false)
-                    }
-                } else if in_fortress {
+                let (kind, size, want_air_high) = if in_fortress {
                     if roll < 50 {
                         (NativeMobKind::Blaze, 1, false)
                     } else if roll < 90 {
@@ -1047,42 +949,7 @@ impl MobManager {
             }
         }
 
-        // 3. Progression3D Overworld Fauna & Nocturnal / Cave Hostiles
-        if world_type == WorldGenType::Progression3D
-            && !ow_players.is_empty()
-            && self.active_mob_count(DimensionId::Overworld) < MAX_ACTIVE_MOBS_PER_DIM
-        {
-            let anchor_p = ow_players[(self.next_rand_u64() as usize) % ow_players.len()];
-            let ang = self.rand_f32() * std::f32::consts::TAU;
-            let dist = 14.0 + self.rand_f32() * 24.0;
-            let sx = (anchor_p.pos.x + ang.cos() * dist).floor() as i32;
-            let sz = (anchor_p.pos.z + ang.sin() * dist).floor() as i32;
-            let probe_top = (anchor_p.pos.y as i32 + 12).clamp(24, 98);
-            let probe_bot = (anchor_p.pos.y as i32 - 14).max(6);
-            for wy in (probe_bot..=probe_top).rev() {
-                let stand = IVec3::new(sx, wy, sz);
-                if Self::is_solid_at(ow_world, reg, stand)
-                    && !Self::is_solid_at(ow_world, reg, stand + IVec3::Y)
-                    && !Self::is_solid_at(ow_world, reg, stand + IVec3::Y * 2)
-                    && !Self::is_water_at(ow_world, reg, stand + IVec3::Y)
-                {
-                    let kind = if wy < 42 {
-                        NativeMobKind::StoneCrawler
-                    } else if self.next_rand_u64() % 100 < 52 {
-                        NativeMobKind::SurfaceFauna
-                    } else {
-                        NativeMobKind::NightStalker
-                    };
-                    let pos = Vec3::new(sx as f32 + 0.5, (wy + 1) as f32, sz as f32 + 0.5);
-                    if !Self::mob_collides_world(pos, kind, 1, ow_world, reg) {
-                        self.spawn_mob(kind, DimensionId::Overworld, pos, 1);
-                    }
-                    break;
-                }
-            }
-        }
-
-        // 4. The End — Endermen on End Stone islands
+        // 3. The End — Endermen on End Stone islands
         if let Some(ew) = end_world {
             let end_players: Vec<&MobPlayerInput> = players
                 .iter()
@@ -1112,32 +979,12 @@ impl MobManager {
         }
     }
 
-    /// Ensure the dimension bosses and pillar crystals exist when players enter or approach.
+    /// Ensure End dimension boss and pillar crystals exist when players enter The End.
     pub fn ensure_dimension_bosses(
         &mut self,
-        world_type: WorldGenType,
+        _world_type: WorldGenType,
         players: &[MobPlayerInput],
     ) {
-        if world_type == WorldGenType::Progression3D
-            && !self.colossus_spawned
-            && !self.colossus_defeated
-        {
-            let near_citadel = players.iter().any(|p| {
-                p.alive
-                    && p.dimension == DimensionId::Nether
-                    && p.pos.distance_squared(Vec3::new(0.5, 49.0, 0.0)) <= 56.0 * 56.0
-            });
-            if near_citadel {
-                self.spawn_mob(
-                    NativeMobKind::AshForgeColossus,
-                    DimensionId::Nether,
-                    Vec3::new(0.5, 49.2, -6.0),
-                    1,
-                );
-                self.colossus_spawned = true;
-            }
-        }
-
         if !self.dragon_spawned && !self.dragon_defeated {
             let any_in_end = players
                 .iter()
@@ -1243,7 +1090,6 @@ impl MobManager {
             owner: u64,
         }
         let mut pending_shots: Vec<PendingShot> = Vec::new();
-        let mut summon_wraiths: Vec<Vec3> = Vec::new();
         let mut rng_local = self.rng_state;
 
         for mob in &mut self.mobs {
@@ -1270,7 +1116,7 @@ impl MobManager {
                 .min_by(|a, b| a.0.total_cmp(&b.0));
 
             let active_target: Option<&MobPlayerInput> = match mob.kind {
-                NativeMobKind::SurfaceFauna | NativeMobKind::EndCrystal => None,
+                NativeMobKind::EndCrystal => None,
                 NativeMobKind::ZombiePiglin => {
                     mob.aggro_target.and_then(|slot| {
                         players
@@ -1278,19 +1124,13 @@ impl MobManager {
                             .find(|p| p.alive && p.dimension == mob.dimension && p.slot == slot)
                     })
                 }
-                NativeMobKind::Blaze
-                | NativeMobKind::WitherSkeleton
-                | NativeMobKind::MagmaBrute
-                | NativeMobKind::AshWraith => nearest_player
+                NativeMobKind::Blaze | NativeMobKind::WitherSkeleton => nearest_player
                     .filter(|(d2, _)| *d2 <= 28.0 * 28.0)
-                    .map(|(_, p)| p),
-                NativeMobKind::StoneCrawler | NativeMobKind::NightStalker => nearest_player
-                    .filter(|(d2, _)| *d2 <= 24.0 * 24.0)
                     .map(|(_, p)| p),
                 NativeMobKind::MagmaCube => nearest_player
                     .filter(|(d2, _)| *d2 <= 22.0 * 22.0)
                     .map(|(_, p)| p),
-                NativeMobKind::Ghast | NativeMobKind::AshForgeColossus => nearest_player
+                NativeMobKind::Ghast => nearest_player
                     .filter(|(d2, _)| *d2 <= 48.0 * 48.0)
                     .map(|(_, p)| p),
                 NativeMobKind::Enderman => nearest_player
@@ -1641,213 +1481,6 @@ impl MobManager {
                         mob.vel = -mob.vel * 0.5;
                     }
                 }
-                NativeMobKind::SurfaceFauna => {
-                    mob.state_timer -= dt;
-                    if mob.state_timer <= 0.0 {
-                        rng_local = splitmix64(rng_local);
-                        if matches!(mob.ai_state, MobAiState::Wander) && (rng_local % 3 == 0) {
-                            mob.ai_state = MobAiState::Idle;
-                            mob.wander_dir = Vec3::ZERO;
-                            mob.state_timer = 1.6 + (rng_local % 20) as f32 * 0.1;
-                        } else {
-                            mob.ai_state = MobAiState::Wander;
-                            let ang = (rng_local & 0xFFFF) as f32 / 65535.0 * std::f32::consts::TAU;
-                            mob.wander_dir = Vec3::new(-ang.sin(), 0.0, ang.cos());
-                            mob.yaw = ang;
-                            mob.state_timer = 2.2 + ((rng_local >> 16) % 24) as f32 * 0.1;
-                        }
-                    }
-                    desired_horiz = mob.wander_dir * 1.35;
-                    mob.vel.y -= 19.62 * dt;
-                    mob.vel.x = desired_horiz.x;
-                    mob.vel.z = desired_horiz.z;
-                    step_ground_mob(mob, dt, world, reg);
-                }
-                NativeMobKind::StoneCrawler
-                | NativeMobKind::NightStalker
-                | NativeMobKind::MagmaBrute => {
-                    let (speed, reach, dmg, cause) = match mob.kind {
-                        NativeMobKind::StoneCrawler => (3.8, 2.1, 3, "Slain by Stone Crawler"),
-                        NativeMobKind::NightStalker => (4.5, 2.3, 4, "Slain by Night Stalker"),
-                        _ => (3.1, 2.7, 5, "Crushed by Magma Brute"),
-                    };
-                    if let Some(target) = active_target {
-                        let delta = target.pos - mob.pos;
-                        let dist = delta.length();
-                        mob.yaw = (-delta.x).atan2(delta.z);
-                        mob.ai_state = if dist <= reach {
-                            MobAiState::Attack
-                        } else {
-                            MobAiState::Aggro
-                        };
-                        if dist > 1.4 {
-                            let flat = Vec3::new(delta.x, 0.0, delta.z).normalize_or_zero();
-                            desired_horiz = flat * speed;
-                        }
-                        if dist <= reach && mob.attack_cooldown <= 0.0 && target.survival {
-                            mob.attack_cooldown = 1.15;
-                            let flat_kb = Vec3::new(delta.x, 0.0, delta.z).normalize_or_zero() * 5.0;
-                            events.player_damages.push(MobPlayerDamage {
-                                player_slot: target.slot,
-                                damage: dmg,
-                                knockback: Vec3::new(flat_kb.x, 3.6, flat_kb.z),
-                                apply_wither_secs: 0.0,
-                                death_cause: cause,
-                            });
-                        }
-                    } else {
-                        mob.state_timer -= dt;
-                        if mob.state_timer <= 0.0 {
-                            rng_local = splitmix64(rng_local);
-                            let ang = (rng_local & 0xFFFF) as f32 / 65535.0 * std::f32::consts::TAU;
-                            mob.wander_dir = Vec3::new(-ang.sin(), 0.0, ang.cos());
-                            mob.yaw = ang;
-                            mob.state_timer = 2.4;
-                        }
-                        desired_horiz = mob.wander_dir * (speed * 0.4);
-                    }
-                    mob.vel.y -= 19.62 * dt;
-                    mob.vel.x = desired_horiz.x;
-                    mob.vel.z = desired_horiz.z;
-                    step_ground_mob(mob, dt, world, reg);
-                }
-                NativeMobKind::AshWraith => {
-                    mob.firing_visual = mob.fire_windup_timer > 0.0;
-                    if let Some(target) = active_target {
-                        let to_t = target.eye_pos - mob.eye_pos();
-                        let dist = to_t.length();
-                        mob.yaw = (-to_t.x).atan2(to_t.z);
-                        mob.ai_state = MobAiState::Attack;
-                        if dist > 8.0 {
-                            let flat = Vec3::new(to_t.x, 0.0, to_t.z).normalize_or_zero();
-                            desired_horiz = flat * 3.0;
-                        }
-                        if dist <= 22.0 && mob.attack_cooldown <= 0.0 {
-                            mob.attack_cooldown = 2.6;
-                            pending_shots.push(PendingShot {
-                                kind: ProjectileKind::EmberVolley,
-                                dim: mob.dimension,
-                                pos: mob.eye_pos() + to_t.normalize_or_zero() * 0.6,
-                                vel: to_t.normalize_or_zero() * 13.0,
-                                owner: mob.id,
-                            });
-                        }
-                    } else {
-                        mob.state_timer -= dt;
-                        if mob.state_timer <= 0.0 {
-                            rng_local = splitmix64(rng_local);
-                            let ang = (rng_local & 0xFFFF) as f32 / 65535.0 * std::f32::consts::TAU;
-                            mob.wander_dir = Vec3::new(-ang.sin(), 0.0, ang.cos());
-                            mob.yaw = ang;
-                            mob.state_timer = 2.5;
-                        }
-                        desired_horiz = mob.wander_dir * 1.6;
-                    }
-                    let wy_below = (1..=6)
-                        .find(|dy| {
-                            Self::is_solid_at(
-                                world,
-                                reg,
-                                IVec3::new(
-                                    mob.pos.x.floor() as i32,
-                                    mob.pos.y.floor() as i32 - dy,
-                                    mob.pos.z.floor() as i32,
-                                ),
-                            )
-                        })
-                        .map(|dy| mob.pos.y.floor() - dy as f32)
-                        .unwrap_or(mob.pos.y - 2.0);
-                    let target_h = wy_below + 2.2 + (mob.anim_time * 2.4).sin() * 0.35;
-                    mob.vel.x = desired_horiz.x;
-                    mob.vel.z = desired_horiz.z;
-                    mob.vel.y = (target_h - mob.pos.y) * 2.5;
-                    let next_p = mob.pos + mob.vel * dt;
-                    if !Self::mob_collides_world(next_p, mob.kind, mob.size, world, reg) {
-                        mob.pos = next_p;
-                    }
-                }
-                NativeMobKind::AshForgeColossus => {
-                    if mob.hp <= mob.max_hp / 2 && !mob.summoned_minions {
-                        mob.summoned_minions = true;
-                        summon_wraiths.push(mob.pos + Vec3::new(-4.0, 1.5, 1.5));
-                        summon_wraiths.push(mob.pos + Vec3::new(4.0, 1.5, -1.5));
-                    }
-                    if let Some(target) = active_target {
-                        let delta = target.pos - mob.pos;
-                        let dist = delta.length();
-                        mob.yaw = (-delta.x).atan2(delta.z);
-                        mob.ai_state = MobAiState::Attack;
-                        if dist > 3.6 {
-                            let flat = Vec3::new(delta.x, 0.0, delta.z).normalize_or_zero();
-                            desired_horiz = flat * 2.75;
-                        }
-                        // Ground Slam shockwave
-                        if dist <= 5.2 && mob.attack_cooldown <= 0.0 {
-                            mob.attack_cooldown = 2.4;
-                            for p in players {
-                                if p.alive && p.survival && p.dimension == DimensionId::Nether {
-                                    let d = p.pos - mob.pos;
-                                    if d.length_squared() <= 5.8 * 5.8 {
-                                        let push = Vec3::new(d.x, 0.0, d.z).normalize_or_zero() * 8.5;
-                                        events.player_damages.push(MobPlayerDamage {
-                                            player_slot: p.slot,
-                                            damage: 7,
-                                            knockback: Vec3::new(push.x, 5.2, push.z),
-                                            apply_wither_secs: 0.0,
-                                            death_cause: "Slammed by Ash-Forge Colossus",
-                                        });
-                                    }
-                                }
-                            }
-                            events.particles.push(MobParticleEvent {
-                                dimension: DimensionId::Nether,
-                                pos: mob.pos + Vec3::Y * 0.5,
-                                kind: MobParticleKind::Explosion,
-                                count: 14,
-                            });
-                            events
-                                .sounds
-                                .push((DimensionId::Nether, mob.pos, "tnt_explode"));
-                        }
-                        // Ember Volley 3-bolt fan
-                        if dist > 5.5 && dist <= 34.0 {
-                            if mob.fire_windup_timer <= 0.0 {
-                                mob.fire_windup_timer = 3.2;
-                            } else {
-                                mob.fire_windup_timer -= dt;
-                                mob.firing_visual = mob.fire_windup_timer < 0.85;
-                                if mob.fire_windup_timer <= 0.0 {
-                                    mob.firing_visual = false;
-                                    let aim = (target.eye_pos - mob.eye_pos()).normalize_or_zero();
-                                    for spread in [-0.18f32, 0.0f32, 0.18f32] {
-                                        let (s, c) = spread.sin_cos();
-                                        let dir_s = Vec3::new(
-                                            aim.x * c - aim.z * s,
-                                            aim.y,
-                                            aim.x * s + aim.z * c,
-                                        )
-                                        .normalize_or_zero();
-                                        pending_shots.push(PendingShot {
-                                            kind: ProjectileKind::EmberVolley,
-                                            dim: DimensionId::Nether,
-                                            pos: mob.eye_pos() + dir_s * 1.1,
-                                            vel: dir_s * 14.0,
-                                            owner: mob.id,
-                                        });
-                                    }
-                                }
-                            }
-                        } else {
-                            mob.firing_visual = false;
-                        }
-                    } else {
-                        mob.firing_visual = false;
-                    }
-                    mob.vel.y -= 19.62 * dt;
-                    mob.vel.x = desired_horiz.x;
-                    mob.vel.z = desired_horiz.z;
-                    step_ground_mob(mob, dt, world, reg);
-                }
                 NativeMobKind::Enderman => {
                     if let Some(target) = active_target {
                         let delta = target.pos - mob.pos;
@@ -2011,14 +1644,11 @@ impl MobManager {
         }
         self.rng_state = rng_local;
 
-        for wpos in summon_wraiths {
-            self.spawn_mob(NativeMobKind::AshWraith, DimensionId::Nether, wpos, 1);
-        }
         for s in pending_shots {
             self.spawn_projectile(s.kind, s.dim, s.pos, s.vel, s.owner);
         }
 
-        // Step projectiles (fireballs, ember volleys, dragon breath, and deflected hits!)
+        // Step projectiles (fireballs, dragon breath, and deflected hits!)
         let mut i = 0;
         while i < self.projectiles.len() {
             let mut hit_impact: Option<Vec3> = None;
@@ -2040,9 +1670,7 @@ impl MobManager {
                             ProjectileKind::GhastFireball | ProjectileKind::DragonBreath => {
                                 MobParticleKind::Smoke
                             }
-                            ProjectileKind::BlazeFireball | ProjectileKind::EmberVolley => {
-                                MobParticleKind::Flame
-                            }
+                            ProjectileKind::BlazeFireball => MobParticleKind::Flame,
                         },
                         count: 1,
                     });
@@ -2080,7 +1708,6 @@ impl MobManager {
                                 let (dmg, wither, cause) = match p.kind {
                                     ProjectileKind::GhastFireball => (8, 0.0, "Fireballed by Ghast"),
                                     ProjectileKind::BlazeFireball => (5, 0.0, "Burned by Blaze"),
-                                    ProjectileKind::EmberVolley => (5, 0.0, "Scorched by Ash-Forge Ember"),
                                     ProjectileKind::DragonBreath => (6, 2.5, "Dissolved by Dragon Breath"),
                                 };
                                 events.player_damages.push(MobPlayerDamage {
@@ -2169,9 +1796,7 @@ impl MobManager {
         while m_idx < self.mobs.len() {
             if self.mobs[m_idx].hp <= 0 {
                 let dead = self.mobs.remove(m_idx);
-                if dead.kind == NativeMobKind::AshForgeColossus {
-                    self.colossus_defeated = true;
-                } else if dead.kind == NativeMobKind::EnderDragon {
+                if dead.kind == NativeMobKind::EnderDragon {
                     self.dragon_defeated = true;
                 } else if dead.kind == NativeMobKind::EndCrystal {
                     if let Some(pidx) = dead.pillar_idx {
@@ -2217,25 +1842,7 @@ impl MobManager {
                     }
                 }
             }
-            DimensionId::Nether => {
-                for m in &self.mobs {
-                    if m.dimension == dim && m.kind == NativeMobKind::AshForgeColossus && m.firing_visual {
-                        if let Some(p) = players
-                            .iter()
-                            .filter(|pl| pl.alive && pl.dimension == dim)
-                            .min_by(|a, b| a.pos.distance_squared(m.pos).total_cmp(&b.pos.distance_squared(m.pos)))
-                        {
-                            beams.push(GuardianLaserBeam {
-                                dimension: dim,
-                                start: m.eye_pos(),
-                                end: p.eye_pos,
-                                progress: 0.75,
-                                color_rgb: Some([1.0, 0.42, 0.08]),
-                            });
-                        }
-                    }
-                }
-            }
+            DimensionId::Nether => {}
             DimensionId::End => {
                 if let Some(dragon) = self
                     .mobs
@@ -2265,23 +1872,6 @@ impl MobManager {
 
     pub fn active_boss_for(&self, dim: DimensionId) -> Option<ActiveBossBar> {
         match dim {
-            DimensionId::Nether => {
-                let b = self.mobs.iter().find(|m| {
-                    m.dimension == DimensionId::Nether && m.kind == NativeMobKind::AshForgeColossus
-                })?;
-                let phase = if b.hp <= b.max_hp / 2 {
-                    "Enraged Furnace Phase".to_string()
-                } else {
-                    "Citadel Guardian".to_string()
-                };
-                Some(ActiveBossBar {
-                    title: "Ash-Forge Colossus".into(),
-                    hp: b.hp.max(0),
-                    max_hp: b.max_hp.max(1),
-                    phase_label: phase,
-                    color_rgb: [232, 92, 34],
-                })
-            }
             DimensionId::End => {
                 let b = self.mobs.iter().find(|m| {
                     m.dimension == DimensionId::End && m.kind == NativeMobKind::EnderDragon
@@ -2309,7 +1899,7 @@ impl MobManager {
                     color_rgb: [198, 72, 238],
                 })
             }
-            DimensionId::Overworld => None,
+            DimensionId::Overworld | DimensionId::Nether => None,
         }
     }
 
@@ -2342,9 +1932,7 @@ impl MobManager {
             return;
         };
         if defeated {
-            if kind == NativeMobKind::AshForgeColossus {
-                self.colossus_defeated = true;
-            } else if kind == NativeMobKind::EnderDragon {
+            if kind == NativeMobKind::EnderDragon {
                 self.dragon_defeated = true;
             }
             self.mobs.retain(|m| !(m.dimension == dim && m.kind == kind));
@@ -2362,9 +1950,7 @@ impl MobManager {
             m.dragon_phase = phase;
         } else {
             let id = self.spawn_mob(kind, dim, pos, 1);
-            if kind == NativeMobKind::AshForgeColossus {
-                self.colossus_spawned = true;
-            } else if kind == NativeMobKind::EnderDragon {
+            if kind == NativeMobKind::EnderDragon {
                 self.dragon_spawned = true;
             }
             if let Some(m) = self.mobs.iter_mut().find(|m| m.id == id) {
@@ -2379,7 +1965,7 @@ impl MobManager {
     pub fn collect_sync_snapshots(&self, dim: DimensionId) -> Vec<SyncedMobState> {
         self.mobs
             .iter()
-            .filter(|m| m.dimension == dim && !matches!(m.kind, NativeMobKind::AshForgeColossus | NativeMobKind::EnderDragon))
+            .filter(|m| m.dimension == dim && m.kind != NativeMobKind::EnderDragon)
             .take(20)
             .map(|m| SyncedMobState {
                 id: m.id,
@@ -2395,9 +1981,8 @@ impl MobManager {
     }
 
     pub fn apply_remote_mob_snapshots(&mut self, dim: DimensionId, snaps: &[SyncedMobState]) {
-        self.mobs.retain(|m| {
-            m.dimension != dim || matches!(m.kind, NativeMobKind::AshForgeColossus | NativeMobKind::EnderDragon)
-        });
+        self.mobs
+            .retain(|m| m.dimension != dim || m.kind == NativeMobKind::EnderDragon);
         for s in snaps {
             let Some(kind) = NativeMobKind::from_entity_name(&s.kind_name) else {
                 continue;
@@ -2435,8 +2020,8 @@ impl MobManager {
                 DimensionId::End => 11,
             };
             let blk = ((p1 >> 4) & 0x0F).max(match m.kind {
-                NativeMobKind::Blaze | NativeMobKind::AshWraith | NativeMobKind::AshForgeColossus => 15,
-                NativeMobKind::MagmaCube | NativeMobKind::MagmaBrute | NativeMobKind::EndCrystal => 12,
+                NativeMobKind::Blaze => 15,
+                NativeMobKind::MagmaCube | NativeMobKind::EndCrystal => 12,
                 NativeMobKind::Ghast | NativeMobKind::EnderDragon => 9,
                 _ => 4,
             });
@@ -2467,9 +2052,7 @@ impl MobManager {
             let (ename, half) = match p.kind {
                 ProjectileKind::GhastFireball => ("cubex:fireball", 0.42f32),
                 ProjectileKind::DragonBreath => ("cubex:dragon_breath", 0.34f32),
-                ProjectileKind::BlazeFireball | ProjectileKind::EmberVolley => {
-                    ("cubex:fireball", 0.22f32)
-                }
+                ProjectileKind::BlazeFireball => ("cubex:fireball", 0.22f32),
             };
             snaps.push(EntityRenderSnapshot {
                 id: p.id,
@@ -2861,19 +2444,7 @@ mod tests {
     #[test]
     fn bosses_end_crystals_healing_tethers_and_active_boss_bars() {
         let mut mgr = MobManager::new(777);
-        let players_ash = vec![MobPlayerInput {
-            slot: 0,
-            dimension: DimensionId::Nether,
-            pos: Vec3::new(0.5, 49.5, 16.0),
-            eye_pos: Vec3::new(0.5, 51.1, 16.0),
-            alive: true,
-            survival: true,
-        }];
-        mgr.ensure_dimension_bosses(WorldGenType::Progression3D, &players_ash);
-        assert!(mgr.colossus_spawned);
-        let ash_bar = mgr.active_boss_for(DimensionId::Nether).expect("Colossus bar");
-        assert_eq!(ash_bar.title, "Ash-Forge Colossus");
-        assert_eq!(ash_bar.max_hp, 300);
+        assert!(mgr.active_boss_for(DimensionId::Nether).is_none());
 
         let players_end = vec![MobPlayerInput {
             slot: 0,
@@ -2883,7 +2454,7 @@ mod tests {
             alive: true,
             survival: true,
         }];
-        mgr.ensure_dimension_bosses(WorldGenType::Progression3D, &players_end);
+        mgr.ensure_dimension_bosses(WorldGenType::Default, &players_end);
         assert!(mgr.dragon_spawned);
         assert_eq!(
             mgr.mobs

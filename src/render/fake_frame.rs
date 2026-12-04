@@ -460,3 +460,20 @@ mod tests {
         device.poll(wgpu::Maintain::Wait);
     }
 }
+
+#[cfg(test)]
+mod unit_tests {
+    use super::FakeFrameUniform;
+
+    #[test]
+    fn fake_frame_uniform_and_wgsl_guards() {
+        assert_eq!(std::mem::size_of::<FakeFrameUniform>(), 144);
+        assert_eq!(std::mem::align_of::<FakeFrameUniform>(), 4);
+        let wgsl = include_str!("fake_frame.wgsl");
+        assert!(wgsl.contains("raw_depth >= 0.9998"));
+        assert!(wgsl.contains("abs(prev_ndc.z - prev_d) > depth_eps"));
+        assert!(wgsl.contains("clamp(uv_curr + vec2<f32>(f32(ox), f32(oy)) * texel"));
+        assert!(wgsl.contains("in.uv + mv * t"));
+        assert!(wgsl.contains("in.uv - mv * (1.0 - t)"));
+    }
+}

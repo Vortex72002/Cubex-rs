@@ -41,7 +41,7 @@ pub struct HudTelemetry<'a> {
     pub portal_warp_alpha: f32,
     /// Optional Optimus engine runtime telemetry line shown inside the `F3` overlay.
     pub optimus_summary: Option<&'a str>,
-    /// Optional top-of-screen Boss Health Bar (Ash-Forge Colossus / Ender Dragon).
+    /// Optional top-of-screen Boss Health Bar (Ender Dragon).
     pub boss_bar: Option<BossBarHud>,
 }
 
@@ -598,7 +598,7 @@ pub fn render_hud_in_rect(
         );
     }
 
-    // 6. Top-centered Boss Health Bar (Ash-Forge Colossus / Ender Dragon)
+    // 6. Top-centered Boss Health Bar (Ender Dragon)
     if let Some(ref boss) = telemetry.boss_bar {
         if boss.max_hp > 0 && rect.width() >= 220.0 {
             let bw = (rect.width() * 0.42).clamp(200.0, 440.0);

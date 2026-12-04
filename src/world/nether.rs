@@ -75,13 +75,7 @@ pub struct NetherPalette {
     pub basalt_smooth: u16,
     pub fire: u16,
     pub soul_fire: u16,
-    pub scorched_basalt: u16,
-    pub ashstone: u16,
-    pub magma_vent: u16,
-    pub ignis_ore: u16,
-    pub obsidian_steel_ore: u16,
     pub obsidian: u16,
-    pub end_portal_frame: u16,
     pub structures: StructurePalette,
 }
 
@@ -161,13 +155,7 @@ impl NetherPalette {
             basalt_smooth,
             fire: resolve(&["mcl_fire:fire"], CONTENT_AIR),
             soul_fire: resolve(&["mcl_fire:soul_fire", "mcl_fire:fire"], CONTENT_AIR),
-            scorched_basalt: resolve(&["cubex:scorched_basalt"], basalt),
-            ashstone: resolve(&["cubex:ashstone"], netherrack),
-            magma_vent: resolve(&["cubex:magma_vent"], magma),
-            ignis_ore: resolve(&["cubex:ignis_ore"], quartz_ore),
-            obsidian_steel_ore: resolve(&["cubex:obsidian_steel_ore"], blackstone),
             obsidian: resolve(&["mcl_core:obsidian"], blackstone),
-            end_portal_frame: resolve(&["cubex:end_portal_frame"], basalt_smooth),
             structures: StructurePalette::from_registries(reg),
         }
     }
@@ -622,98 +610,6 @@ pub fn generate_nether_chunk(
     chunk
 }
 
-/// Generate a Dimension 2 (Ash-Forge / Molten Realm) chunk with scorched basalt, ashstone,
-/// magma vents, Ignis & Obsidian-Steel ores, and the central Obsidian-Basalt Citadel Arena `(0, 48, 0)`.
-pub fn generate_ash_forge_chunk(
-    cpos: IVec3,
-    seed: u64,
-    pal: &NetherPalette,
-    reg: &EngineRegistries,
-) -> Chunk {
-    let mut chunk = generate_nether_chunk(cpos, seed, pal, reg);
-    let ox = cpos.x * 16;
-    let oy = cpos.y * 16;
-    let oz = cpos.z * 16;
-
-    for ly in 0..CHUNK_SIZE {
-        let wy = oy + ly as i32;
-        for lz in 0..CHUNK_SIZE {
-            let wz = oz + lz as i32;
-            for lx in 0..CHUNK_SIZE {
-                let wx = ox + lx as i32;
-                let idx = local_index(lx, ly, lz);
-                let cur = chunk.nodes[idx];
-
-                let r2 = wx * wx + wz * wz;
-                let in_citadel = r2 <= 25 * 25 && (45..=76).contains(&wy);
-                if in_citadel {
-                    if (45..=48).contains(&wy) {
-                        chunk.nodes[idx] = if (wx + wz).abs() % 5 == 0 && wy == 48 {
-                            pal.obsidian
-                        } else if wy == 48 && r2 <= 4 {
-                            pal.magma_vent
-                        } else {
-                            pal.scorched_basalt
-                        };
-                    } else if wy == 76 {
-                        chunk.nodes[idx] = pal.obsidian;
-                    } else {
-                        let mut placed = CONTENT_AIR;
-                        // 6 Citadel perimeter obsidian pillars topped with magma vents
-                        let ring_angles: [(i32, i32); 6] = [
-                            (18, 0),
-                            (9, 16),
-                            (-9, 16),
-                            (-18, 0),
-                            (-9, -16),
-                            (9, -16),
-                        ];
-                        for &(px, pz) in &ring_angles {
-                            if (wx - px).abs() <= 1 && (wz - pz).abs() <= 1 && (49..=64).contains(&wy)
-                            {
-                                placed = if wy == 64 && wx == px && wz == pz {
-                                    pal.magma_vent
-                                } else {
-                                    pal.obsidian
-                                };
-                            }
-                        }
-                        // Unlit 3x3 End Portal Frame altar at (0, 49, -18)
-                        let dz_altar = wz + 18;
-                        if wy == 49 && (-2..=2).contains(&wx) && (-2..=2).contains(&dz_altar) {
-                            let border = wx.abs() == 2 || dz_altar.abs() == 2;
-                            let corner = wx.abs() == 2 && dz_altar.abs() == 2;
-                            if border && !corner {
-                                placed = pal.end_portal_frame;
-                            }
-                        }
-                        chunk.nodes[idx] = placed;
-                    }
-                    continue;
-                }
-
-                // Outside citadel: convert netherrack/blackstone into Ash-Forge strata & ores
-                if cur == pal.netherrack || cur == pal.blackstone || cur == pal.basalt {
-                    let h = hash3(wx, wy, wz, seed ^ 0xA54F) % 1000;
-                    chunk.nodes[idx] = if h < 11 {
-                        pal.ignis_ore
-                    } else if h < 22 {
-                        pal.obsidian_steel_ore
-                    } else if wy <= 38 && h < 42 {
-                        pal.magma_vent
-                    } else if (wy + hash3(wx / 2, 0, wz / 2, seed) as i32) % 3 == 0 {
-                        pal.ashstone
-                    } else {
-                        pal.scorched_basalt
-                    };
-                }
-            }
-        }
-    }
-
-    chunk
-}
-
 /// Synchronously ensures a square radius of Nether chunk columns (`y = 0..=7`) exists and is lit.
 pub fn ensure_nether_columns(
     nether_world: &WorldStore,
@@ -739,28 +635,15 @@ pub fn ensure_nether_columns(
     if missing.is_empty() {
         return Vec::new();
     }
-    let wt = *nether_world.world_type.read();
     #[cfg(not(target_arch = "wasm32"))]
     let chunks: Vec<Chunk> = missing
         .into_par_iter()
-        .map(|cpos| {
-            if wt == WorldGenType::Progression3D {
-                generate_ash_forge_chunk(cpos, seed, pal, reg)
-            } else {
-                generate_nether_chunk(cpos, seed, pal, reg)
-            }
-        })
+        .map(|cpos| generate_nether_chunk(cpos, seed, pal, reg))
         .collect();
     #[cfg(target_arch = "wasm32")]
     let chunks: Vec<Chunk> = missing
         .into_iter()
-        .map(|cpos| {
-            if wt == WorldGenType::Progression3D {
-                generate_ash_forge_chunk(cpos, seed, pal, reg)
-            } else {
-                generate_nether_chunk(cpos, seed, pal, reg)
-            }
-        })
+        .map(|cpos| generate_nether_chunk(cpos, seed, pal, reg))
         .collect();
     let coords: Vec<IVec3> = chunks.iter().map(|c| c.pos).collect();
     for ch in chunks {
@@ -873,25 +756,27 @@ mod tests {
     }
 
     #[test]
-    fn ash_forge_generates_citadel_arena_and_end_portal_altar() {
+    fn nether_generates_classic_quartz_and_ancient_debris() {
         let mut reg = EngineRegistries::new();
-        crate::world::register_progression_catalog(&mut reg);
+        crate::world::register_classic_catalog(&mut reg);
         let pal = NetherPalette::from_registries(&reg);
-        let ch_spawn = generate_ash_forge_chunk(IVec3::new(0, 3, 0), 9988, &pal, &reg);
-        let ch_altar = generate_ash_forge_chunk(IVec3::new(0, 3, -2), 9988, &pal, &reg);
-        assert_ne!(pal.end_portal_frame, pal.scorched_basalt);
-
-        // Citadel floor at (0, 48, 0) in chunk (0, 3, 0) [local y = 0]
-        assert_eq!(ch_spawn.get(0, 0, 0).0, pal.obsidian);
-        // End Portal Altar ring around (0, 49, -18) in chunk (0, 3, -2) [local (0, 1, 12)]
-        let mut found_frame = false;
-        for z in 11..=16 {
-            for x in 0..=4 {
-                if ch_altar.get(x, 1, z).0 == pal.end_portal_frame {
-                    found_frame = true;
+        let mut saw_quartz = false;
+        let mut saw_debris = false;
+        for cx in -1..=1 {
+            for cz in -1..=1 {
+                for cy in 1..=5 {
+                    let ch = generate_nether_chunk(IVec3::new(cx, cy, cz), 777_421, &pal, &reg);
+                    for &nid in &ch.nodes {
+                        if nid == pal.quartz_ore {
+                            saw_quartz = true;
+                        } else if nid == pal.ancient_debris {
+                            saw_debris = true;
+                        }
+                    }
                 }
             }
         }
-        assert!(found_frame, "Expected cubex:end_portal_frame altar inside Ash-Forge Citadel");
+        assert!(saw_quartz, "Expected Nether Quartz Ore in classic Nether chunks");
+        assert!(saw_debris, "Expected Ancient Debris in classic Nether chunks");
     }
 }

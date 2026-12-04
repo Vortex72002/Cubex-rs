@@ -418,7 +418,7 @@ pub fn structure_in_cell(
         StructureKind::OceanMonument => {
             if !matches!(
                 world_type,
-                WorldGenType::Default | WorldGenType::Amplified | WorldGenType::Progression3D
+                WorldGenType::Default | WorldGenType::Amplified
             ) {
                 return None;
             }
@@ -456,7 +456,7 @@ pub fn structure_in_cell(
         StructureKind::DesertTemple => {
             if !matches!(
                 world_type,
-                WorldGenType::Default | WorldGenType::Amplified | WorldGenType::Progression3D
+                WorldGenType::Default | WorldGenType::Amplified
             ) {
                 return None;
             }
@@ -696,7 +696,7 @@ pub fn stamp_overworld_structures_into_chunk(
 ) {
     if !matches!(
         world_type,
-        WorldGenType::Default | WorldGenType::Amplified | WorldGenType::Progression3D
+        WorldGenType::Default | WorldGenType::Amplified
     ) {
         return;
     }

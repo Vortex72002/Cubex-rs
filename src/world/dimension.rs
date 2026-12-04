@@ -27,18 +27,8 @@ impl DimensionId {
         }
     }
 
-    pub fn display_label(self, wt: crate::world::WorldGenType) -> &'static str {
-        match self {
-            Self::Overworld => "Overworld",
-            Self::Nether => {
-                if wt == crate::world::WorldGenType::Progression3D {
-                    "The Ash-Forge"
-                } else {
-                    "The Nether"
-                }
-            }
-            Self::End => "The End",
-        }
+    pub fn display_label(self, _wt: crate::world::WorldGenType) -> &'static str {
+        self.label()
     }
 
     pub fn subdir(self) -> &'static str {

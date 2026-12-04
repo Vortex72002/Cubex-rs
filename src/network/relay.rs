@@ -12,7 +12,7 @@ use crate::network::protocol::{NetPacket, RemotePlayerState, SyncedMobState};
 use crate::world::dimension::DimensionId;
 
 pub const DEFAULT_RELAY_ADDR: &str = "192.168.0.146:30000";
-pub const DEFAULT_RELAY_SECRET: &str = "vortex-friends-only";
+pub const DEFAULT_RELAY_SECRET: &str = "";
 pub const RELAY_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(5);
 const RELAY_CONTROL_TIMEOUT: Duration = Duration::from_millis(1200);
 #[cfg(not(target_arch = "wasm32"))]
@@ -271,12 +271,161 @@ pub fn decode_relay_frame(datagram: &[u8]) -> Option<&[u8]> {
     datagram.strip_prefix(b"D|")
 }
 
+static NONCE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+pub fn generate_client_nonce() -> String {
+    let seq = NONCE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"cubex-nonce-v1");
+    hasher.update(&seq.to_le_bytes());
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if let Ok(d) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
+            hasher.update(&d.as_nanos().to_le_bytes());
+        }
+        hasher.update(&std::process::id().to_le_bytes());
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        hasher.update(&js_sys::Date::now().to_le_bytes());
+        hasher.update(&js_sys::Math::random().to_le_bytes());
+    }
+    hex::encode(hasher.finalize().as_bytes())
+}
+
+pub fn derive_hmac_session_key(
+    server_nonce: &str,
+    client_nonce: &str,
+    code_or_secret: &str,
+    pubkey_hex: &str,
+) -> [u8; 32] {
+    let material = format!(
+        "cubex-hmac-v1|{server_nonce}|{client_nonce}|{code_or_secret}|{pubkey_hex}"
+    );
+    *blake3::hash(material.as_bytes()).as_bytes()
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct ReplayWindow {
+    max_seq: u64,
+    bitmap: u64,
+    seen_any: bool,
+}
+
+impl ReplayWindow {
+    pub fn check_and_accept(&mut self, seq: u64) -> bool {
+        if seq == 0 {
+            return false;
+        }
+        if !self.seen_any {
+            self.seen_any = true;
+            self.max_seq = seq;
+            self.bitmap = 1;
+            return true;
+        }
+        if seq > self.max_seq {
+            let delta = seq - self.max_seq;
+            if delta >= 64 {
+                self.bitmap = 1;
+            } else {
+                self.bitmap = (self.bitmap << delta) | 1;
+            }
+            self.max_seq = seq;
+            return true;
+        }
+        let offset = self.max_seq - seq;
+        if offset >= 64 {
+            return false;
+        }
+        let bit = 1u64 << offset;
+        if (self.bitmap & bit) != 0 {
+            return false;
+        }
+        self.bitmap |= bit;
+        true
+    }
+}
+
+pub fn compute_hmac_tag(key: &[u8; 32], domain: &[u8], seq: u64, payload: &[u8]) -> [u8; 32] {
+    use hmac::{Hmac, Mac};
+    use sha2::Sha256;
+    let mut mac =
+        <Hmac<Sha256> as Mac>::new_from_slice(key).expect("HMAC key must be 32 bytes");
+    mac.update(domain);
+    mac.update(&seq.to_le_bytes());
+    mac.update(payload);
+    let out = mac.finalize().into_bytes();
+    let mut tag = [0u8; 32];
+    tag.copy_from_slice(&out);
+    tag
+}
+
+pub fn verify_hmac_tag(
+    key: &[u8; 32],
+    domain: &[u8],
+    seq: u64,
+    payload: &[u8],
+    tag: &[u8],
+) -> bool {
+    use hmac::{Hmac, Mac};
+    use sha2::Sha256;
+    if tag.len() != 32 {
+        return false;
+    }
+    let mut mac =
+        <Hmac<Sha256> as Mac>::new_from_slice(key).expect("HMAC key must be 32 bytes");
+    mac.update(domain);
+    mac.update(&seq.to_le_bytes());
+    mac.update(payload);
+    mac.verify_slice(tag).is_ok()
+}
+
+pub fn encode_hmac_relay_frame(
+    code: &str,
+    key: &[u8; 32],
+    seq: u64,
+    payload: &[u8],
+) -> Result<Vec<u8>> {
+    let clean = normalize_room_code(code)?;
+    let tag = compute_hmac_tag(key, b"C2S|", seq, payload);
+    let mut out = Vec::with_capacity(9 + 8 + 32 + payload.len());
+    out.extend_from_slice(b"S|");
+    out.extend_from_slice(clean.as_bytes());
+    out.push(b'|');
+    out.extend_from_slice(&seq.to_le_bytes());
+    out.extend_from_slice(&tag);
+    out.extend_from_slice(payload);
+    Ok(out)
+}
+
+pub fn decode_hmac_relay_frame<'a>(
+    datagram: &'a [u8],
+    key: &[u8; 32],
+    replay: &mut ReplayWindow,
+) -> Option<&'a [u8]> {
+    let rest = datagram.strip_prefix(b"DS|")?;
+    if rest.len() < 40 {
+        return None;
+    }
+    let (seq_bytes, tag_and_payload) = rest.split_at(8);
+    let (tag, payload) = tag_and_payload.split_at(32);
+    let seq = u64::from_le_bytes(seq_bytes.try_into().ok()?);
+    if !verify_hmac_tag(key, b"S2C|", seq, payload, tag) {
+        return None;
+    }
+    if !replay.check_and_accept(seq) {
+        return None;
+    }
+    Some(payload)
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Deserialize)]
 struct ControlReply {
     ok: Option<bool>,
     error: Option<String>,
     code: Option<String>,
+    server_nonce: Option<String>,
     seed: Option<u64>,
     world_type: Option<String>,
     spawn_pos: Option<[f32; 3]>,
@@ -315,6 +464,9 @@ pub struct UdpRelayClient {
     last_ping: Instant,
     player_name: String,
     left_sent: bool,
+    hmac_key: Option<[u8; 32]>,
+    tx_seq: std::sync::atomic::AtomicU64,
+    rx_replay: ReplayWindow,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -357,9 +509,21 @@ impl UdpRelayClient {
         player_name: &str,
         meta: RelayRoomMeta,
     ) -> Result<Self> {
+        Self::create_room_with_auth(relay_addr, secret, room_password, player_name, meta, None)
+    }
+
+    pub fn create_room_with_auth(
+        relay_addr: &str,
+        secret: &str,
+        room_password: &str,
+        player_name: &str,
+        meta: RelayRoomMeta,
+        cubex_token: Option<&crate::network::auth_client::CubexToken>,
+    ) -> Result<Self> {
         let remote = resolve_udp_addr(relay_addr)?;
         let socket = UdpSocket::bind("0.0.0.0:0")?;
-        let req = serde_json::json!({
+        let client_nonce = generate_client_nonce();
+        let mut req = serde_json::json!({
             "action": "create_room",
             "secret": secret,
             "room_password": room_password,
@@ -367,7 +531,11 @@ impl UdpRelayClient {
             "world_type": meta.world_type,
             "spawn_pos": meta.spawn_pos,
             "player_name": player_name,
+            "client_nonce": client_nonce,
         });
+        if let Some(tok) = cubex_token {
+            req["cubex_token"] = serde_json::to_value(tok)?;
+        }
         let reply = Self::send_control_and_wait(&socket, remote, &req)?;
         if reply.ok != Some(true) {
             bail!(
@@ -381,6 +549,15 @@ impl UdpRelayClient {
                 .as_deref()
                 .ok_or_else(|| anyhow::anyhow!("Relay did not return room code"))?,
         )?;
+        let hmac_key = reply
+            .server_nonce
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|sn| {
+                let pubkey = cubex_token.map(|t| t.pubkey.as_str()).unwrap_or("anon");
+                derive_hmac_session_key(sn, &client_nonce, &code, pubkey)
+            });
         socket.set_nonblocking(true)?;
         Ok(Self {
             role: RelayRole::Host,
@@ -393,6 +570,9 @@ impl UdpRelayClient {
             last_ping: Instant::now(),
             player_name: player_name.to_string(),
             left_sent: false,
+            hmac_key,
+            tx_seq: std::sync::atomic::AtomicU64::new(1),
+            rx_replay: ReplayWindow::default(),
         })
     }
 
@@ -402,15 +582,30 @@ impl UdpRelayClient {
         room_password: &str,
         player_name: &str,
     ) -> Result<(Self, RelayRoomMeta)> {
+        Self::join_room_with_auth(relay_addr, code, room_password, player_name, None)
+    }
+
+    pub fn join_room_with_auth(
+        relay_addr: &str,
+        code: &str,
+        room_password: &str,
+        player_name: &str,
+        cubex_token: Option<&crate::network::auth_client::CubexToken>,
+    ) -> Result<(Self, RelayRoomMeta)> {
         let clean_code = normalize_room_code(code)?;
         let remote = resolve_udp_addr(relay_addr)?;
         let socket = UdpSocket::bind("0.0.0.0:0")?;
-        let req = serde_json::json!({
+        let client_nonce = generate_client_nonce();
+        let mut req = serde_json::json!({
             "action": "join_room",
             "code": clean_code,
             "room_password": room_password,
             "player_name": player_name,
+            "client_nonce": client_nonce,
         });
+        if let Some(tok) = cubex_token {
+            req["cubex_token"] = serde_json::to_value(tok)?;
+        }
         let reply = Self::send_control_and_wait(&socket, remote, &req)?;
         if reply.ok != Some(true) {
             bail!(
@@ -418,6 +613,15 @@ impl UdpRelayClient {
                 reply.error.unwrap_or_else(|| "unknown error".into())
             );
         }
+        let hmac_key = reply
+            .server_nonce
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|sn| {
+                let pubkey = cubex_token.map(|t| t.pubkey.as_str()).unwrap_or("anon");
+                derive_hmac_session_key(sn, &client_nonce, &clean_code, pubkey)
+            });
         let meta = RelayRoomMeta {
             seed: reply.seed.unwrap_or(1337),
             world_type: reply.world_type.unwrap_or_else(|| "default".into()),
@@ -436,6 +640,9 @@ impl UdpRelayClient {
             last_ping: Instant::now(),
             player_name: player_name.to_string(),
             left_sent: false,
+            hmac_key,
+            tx_seq: std::sync::atomic::AtomicU64::new(1),
+            rx_replay: ReplayWindow::default(),
         };
         Ok((client, meta))
     }
@@ -450,7 +657,13 @@ impl UdpRelayClient {
         let Ok(json) = serde_json::to_vec(payload) else {
             return;
         };
-        if let Ok(frame) = encode_relay_frame(&self.code, &json) {
+        let frame_res = if let Some(ref key) = self.hmac_key {
+            let seq = self.tx_seq.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            encode_hmac_relay_frame(&self.code, key, seq, &json)
+        } else {
+            encode_relay_frame(&self.code, &json)
+        };
+        if let Ok(frame) = frame_res {
             let _ = self.socket.send_to(&frame, self.remote_addr);
         }
     }
@@ -590,7 +803,12 @@ impl UdpRelayClient {
             match self.socket.recv_from(&mut buf) {
                 Ok((n, _src)) => {
                     let pkt = &buf[..n];
-                    if let Some(payload_bytes) = decode_relay_frame(pkt) {
+                    let decoded = if let Some(ref key) = self.hmac_key {
+                        decode_hmac_relay_frame(pkt, key, &mut self.rx_replay)
+                    } else {
+                        decode_relay_frame(pkt)
+                    };
+                    if let Some(payload_bytes) = decoded {
                         if let Ok(rp) = serde_json::from_slice::<RelayPayload>(payload_bytes) {
                             events.push(RelayEvent::Packet(rp.into_net_packet()));
                         }
@@ -726,7 +944,7 @@ mod tests {
                 if let Ok(v) = serde_json::from_slice::<serde_json::Value>(pkt) {
                     match v.get("action").and_then(|a| a.as_str()) {
                         Some("create_room") => {
-                            if v.get("secret").and_then(|s| s.as_str()) != Some("vortex-friends-only")
+                            if v.get("secret").and_then(|s| s.as_str()) != Some("test-room-secret")
                             {
                                 let _ = srv_sock.send_to(br#"{"ok":false,"error":"invalid_secret"}"#, src);
                             } else {
@@ -773,7 +991,7 @@ mod tests {
 
         let mut host = UdpRelayClient::create_room(
             &srv_addr,
-            "vortex-friends-only",
+            "test-room-secret",
             "pass",
             "HostPlayer",
             RelayRoomMeta {
@@ -873,5 +1091,53 @@ mod tests {
             dec_c.into_net_packet(),
             NetPacket::CrystalDestroyed { pillar_idx: 3 }
         ));
+    }
+
+    #[test]
+    fn mutual_hmac_frame_signing_and_tamper_rejection() {
+        let key = derive_hmac_session_key("srv_nonce_abc", "cli_nonce_xyz", "CAFE42", "pubhex");
+        let payload = br#"{"t":"chat","sender":"Vortex","msg":"hello"}"#;
+        let c2s = encode_hmac_relay_frame("cbx-cafe42", &key, 1, payload).unwrap();
+        assert!(c2s.starts_with(b"S|CAFE42|"));
+        let rest = &c2s[9..];
+        let (seq_bytes, tag_and_body) = rest.split_at(8);
+        let c2s_seq = u64::from_le_bytes(seq_bytes.try_into().unwrap());
+        assert_eq!(c2s_seq, 1);
+        let (c2s_tag, c2s_body) = tag_and_body.split_at(32);
+        assert_eq!(c2s_body, payload);
+        assert!(verify_hmac_tag(&key, b"C2S|", c2s_seq, c2s_body, c2s_tag));
+        // Domain separation prevents reflecting C2S tag as S2C
+        assert!(!verify_hmac_tag(&key, b"S2C|", c2s_seq, c2s_body, c2s_tag));
+
+        let build_s2c = |seq: u64, body: &[u8]| -> Vec<u8> {
+            let tag = compute_hmac_tag(&key, b"S2C|", seq, body);
+            let mut ds = Vec::from(b"DS|".as_slice());
+            ds.extend_from_slice(&seq.to_le_bytes());
+            ds.extend_from_slice(&tag);
+            ds.extend_from_slice(body);
+            ds
+        };
+
+        let mut replay = ReplayWindow::default();
+        let ds2 = build_s2c(2, payload);
+        assert_eq!(decode_hmac_relay_frame(&ds2, &key, &mut replay), Some(payload.as_slice()));
+        // Out-of-order earlier seq within 64-packet window accepted
+        let ds1 = build_s2c(1, payload);
+        assert_eq!(decode_hmac_relay_frame(&ds1, &key, &mut replay), Some(payload.as_slice()));
+        // Duplicate replay of seq 2 or seq 1 rejected
+        assert!(decode_hmac_relay_frame(&ds2, &key, &mut replay).is_none());
+        assert!(decode_hmac_relay_frame(&ds1, &key, &mut replay).is_none());
+        // Seq 0 rejected
+        let ds0 = build_s2c(0, payload);
+        assert!(decode_hmac_relay_frame(&ds0, &key, &mut replay).is_none());
+
+        // Tamper one byte -> rejected
+        let mut tampered = build_s2c(3, payload);
+        let last = tampered.len() - 1;
+        tampered[last] ^= 0x01;
+        assert!(decode_hmac_relay_frame(&tampered, &key, &mut replay).is_none());
+        // Rejected tamper must not advance replay window for legitimate seq 3
+        let valid3 = build_s2c(3, payload);
+        assert_eq!(decode_hmac_relay_frame(&valid3, &key, &mut replay), Some(payload.as_slice()));
     }
 }

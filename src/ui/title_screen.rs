@@ -88,6 +88,7 @@ pub struct TitleScreenState {
     pub skin_edit_slot: usize,
     pub skin_preview_handles: HashMap<String, egui::TextureHandle>,
     pub private_server: PrivateServerUiState,
+    pub hw_key_fingerprint: String,
 }
 
 impl TitleScreenState {
@@ -123,6 +124,7 @@ impl TitleScreenState {
             skin_edit_slot: 0,
             skin_preview_handles: HashMap::new(),
             private_server: PrivateServerUiState::default(),
+            hw_key_fingerprint: String::new(),
         }
     }
 
@@ -409,18 +411,23 @@ pub fn render_title_screen_with_atlas(
                         Pos2::new(14.0, screen.bottom() - 16.0),
                         Align2::LEFT_CENTER,
                         if cfg!(target_arch = "wasm32") {
-                            "Cubex-RS Alpha v0.3.0 (3-Dimension Progression + WebGPU)"
+                            "Cubex-RS Alpha v0.3.0 (Classic Overworld / Nether / End + WebGPU)"
                         } else {
-                            "Cubex-RS Alpha v0.3.0 (3-Dimension Progression + wgpu)"
+                            "Cubex-RS Alpha v0.3.0 (Classic Overworld / Nether / End + wgpu)"
                         },
                         12.0,
                         Color32::WHITE,
                     );
+                    let hw_part = if state.hw_key_fingerprint.is_empty() {
+                        String::new()
+                    } else {
+                        format!("  |  HW-Key: {}", state.hw_key_fingerprint)
+                    };
                     mc_shadow_text(
                         p,
                         Pos2::new(screen.right() - 14.0, screen.bottom() - 16.0),
                         Align2::RIGHT_CENTER,
-                        &format!("Player: {}  •  F11 Fullscreen", settings.player_name),
+                        &format!("Player: {}{hw_part}  |  F11 Fullscreen", settings.player_name),
                         12.0,
                         Color32::from_rgb(200, 245, 200),
                     );
@@ -603,19 +610,6 @@ pub fn render_title_screen_with_atlas(
                                 let fd = state.new_gamerules.fall_damage;
                                 if mc_button_styled(ui, theme, &format!("fallDamage: {}", on_off(fd)), col_w, 42.0, fd).clicked() {
                                     state.new_gamerules.fall_damage = !fd;
-                                }
-                                let is_prog = state.new_world_type == WorldGenType::Progression3D;
-                                let mode_lbl = if is_prog {
-                                    "Mode: 3-Dim Progression (3 Realms + Bosses)"
-                                } else {
-                                    "Mode: Standard Sandbox"
-                                };
-                                if mc_button_styled(ui, theme, mode_lbl, col_w, 42.0, is_prog).clicked() {
-                                    state.new_world_type = if is_prog {
-                                        WorldGenType::Default
-                                    } else {
-                                        WorldGenType::Progression3D
-                                    };
                                 }
                                 ui.end_row();
                             });

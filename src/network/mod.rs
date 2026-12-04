@@ -1,3 +1,4 @@
+pub mod auth_client;
 pub mod invite;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod lan;

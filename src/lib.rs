@@ -2,6 +2,8 @@ pub mod audio;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod autotest;
 pub mod config;
+pub mod embedded_assets;
+pub mod identity;
 pub mod input;
 pub mod lua_api;
 pub mod network;

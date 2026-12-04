@@ -62,24 +62,9 @@ pub fn list_available_skins(skins_dir: &Path, default_skin: &RgbaImage) -> Vec<S
         path: None,
         image: default_skin.clone(),
     }];
-    #[cfg(target_arch = "wasm32")]
-    {
-        let _ = skins_dir;
-        if let Ok(img) = image::load_from_memory(include_bytes!("../../assets/skins/carterpcs.png")) {
-            out.push(SkinInfo {
-                id: "carterpcs.png".into(),
-                label: format_skin_label("carterpcs.png"),
-                path: None,
-                image: img.to_rgba8(),
-            });
-        }
-        return out;
-    }
+
     #[cfg(not(target_arch = "wasm32"))]
-    {
-        if !skins_dir.is_dir() {
-            return out;
-        }
+    if skins_dir.is_dir() {
         let mut entries: Vec<(String, PathBuf)> = std::fs::read_dir(skins_dir)
             .ok()
             .into_iter()
@@ -113,8 +98,41 @@ pub fn list_available_skins(skins_dir: &Path, default_skin: &RgbaImage) -> Vec<S
                 }
             }
         }
-        out
     }
+
+    let mut embedded_names: Vec<String> = crate::embedded_assets::EmbeddedAssets::iter()
+        .filter_map(|rel| {
+            let rel_str = rel.as_ref();
+            let fname = rel_str.strip_prefix("skins/")?;
+            if fname.contains('/') || !fname.to_ascii_lowercase().ends_with(".png") {
+                return None;
+            }
+            Some(fname.to_string())
+        })
+        .collect();
+    embedded_names.sort_by(|a, b| a.to_ascii_lowercase().cmp(&b.to_ascii_lowercase()));
+
+    for fname in embedded_names {
+        if out.iter().any(|s| s.id.eq_ignore_ascii_case(&fname)) {
+            continue;
+        }
+        let rel = format!("skins/{fname}");
+        if let Some(bytes) = crate::embedded_assets::EmbeddedAssets::read_asset(&rel) {
+            if let Ok(img) = image::load_from_memory(&bytes) {
+                let rgba = img.to_rgba8();
+                if rgba.width() >= 32 && rgba.height() >= 16 {
+                    out.push(SkinInfo {
+                        id: fname.clone(),
+                        label: format_skin_label(&fname),
+                        path: None,
+                        image: rgba,
+                    });
+                }
+            }
+        }
+    }
+
+    out
 }
 
 pub fn resolve_skin_rgba(skins: &[SkinInfo], skin_id: &str, fallback: &RgbaImage) -> RgbaImage {
@@ -486,7 +504,7 @@ impl TextureAtlas {
         mut preloaded: PreloadedTextures,
         registries: &EngineRegistries,
     ) -> Self {
-        for (name, img) in crate::world::build_progression_textures() {
+        for (name, img) in crate::world::build_classic_textures() {
             preloaded.raw_cache.entry(name).or_insert(img);
         }
         // Layer 0: crisp neutral fallback tile

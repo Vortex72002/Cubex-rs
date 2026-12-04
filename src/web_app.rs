@@ -1,5 +1,7 @@
 use crate::config::{EngineSettings, MinetestConfig};
+use crate::identity::LocalIdentity;
 use crate::lua_api::ObjectState;
+use crate::network::auth_client::{authenticate_async, resolve_room_async, AuthError};
 use crate::network::protocol::{NetPacket, RemotePlayerState};
 use crate::network::relay::{PrivateServerSessionInfo, RelayEvent, RelayRole, RelayRoomMeta};
 use crate::network::tunnel::PlayitTunnelManager;
@@ -44,8 +46,7 @@ use crate::world::mobs::{
     ActiveBossBar, MeleeNativeResult, MobManager, MobParticleKind, MobPlayerInput, NativeMobKind,
 };
 use crate::world::nether::{
-    ensure_nether_columns, generate_ash_forge_chunk, generate_nether_chunk, NetherPalette,
-    NETHER_CHUNK_Y_RANGE,
+    ensure_nether_columns, generate_nether_chunk, NetherPalette, NETHER_CHUNK_Y_RANGE,
 };
 use crate::world::persistence::{load_world, save_dimension_chunks, save_world_players};
 use crate::world::portal::{
@@ -200,10 +201,11 @@ struct WebApp {
     mob_manager: MobManager,
     boss_sync_accum: f32,
     last_synced_destroyed_pillars: u8,
-    last_synced_colossus_defeated: bool,
     last_synced_dragon_defeated: bool,
 
+    identity: LocalIdentity,
     ws_relay: Option<WsRelayClient>,
+    pending_ws_relay: Rc<RefCell<Option<Result<WsRelayClient, String>>>>,
     relay_info: PrivateServerSessionInfo,
     remote_players: HashMap<String, RemotePlayerState>,
 }
@@ -256,8 +258,10 @@ impl WebApp {
             settings.optimus_fake_frame,
         );
 
+        let identity = LocalIdentity::load_or_create(&paths.cubex_data_dir);
         let mut title_state = TitleScreenState::new(&paths.worlds_dir, &servers_file);
         title_state.splash = "WebAssembly + WebGPU / WebGL2 Edition!".into();
+        title_state.hw_key_fingerprint = identity.short_fingerprint();
         let packs = list_resource_packs(&paths.textures_dir);
         let tunnel = PlayitTunnelManager::new(
             paths.playit_bin.clone(),
@@ -362,9 +366,10 @@ impl WebApp {
             mob_manager: MobManager::new(1337),
             boss_sync_accum: 0.0,
             last_synced_destroyed_pillars: 0,
-            last_synced_colossus_defeated: false,
             last_synced_dragon_defeated: false,
+            identity,
             ws_relay: None,
+            pending_ws_relay: Rc::new(RefCell::new(None)),
             relay_info: PrivateServerSessionInfo::default(),
             remote_players: HashMap::new(),
         }
@@ -448,11 +453,7 @@ impl WebApp {
                         generate_chunk_for_world(cpos, seed, wt, &self.palette, &reg)
                     }
                     DimensionId::Nether => {
-                        if wt == WorldGenType::Progression3D {
-                            generate_ash_forge_chunk(cpos, seed, &self.nether_palette, &reg)
-                        } else {
-                            generate_nether_chunk(cpos, seed, &self.nether_palette, &reg)
-                        }
+                        generate_nether_chunk(cpos, seed, &self.nether_palette, &reg)
                     }
                     DimensionId::End => generate_end_chunk(cpos, seed, &self.end_palette, &reg),
                 };
@@ -645,7 +646,6 @@ impl WebApp {
         self.mob_manager = MobManager::new(info.seed);
         self.boss_sync_accum = 0.0;
         self.last_synced_destroyed_pillars = 0;
-        self.last_synced_colossus_defeated = false;
         self.last_synced_dragon_defeated = false;
         if let Some(ref mut r) = self.renderer {
             let reg = self.registries.read();
@@ -844,22 +844,43 @@ impl WebApp {
                     spawn_pos,
                     host_name: self.settings.player_name.clone(),
                 };
-                match WsRelayClient::connect_host(
-                    &relay_addr,
-                    &secret,
-                    &room_password,
-                    &self.settings.player_name,
-                    meta,
-                ) {
-                    Ok(cli) => {
-                        self.relay_info = cli.session_info();
-                        self.ws_relay = Some(cli);
-                    }
-                    Err(e) => {
-                        self.relay_info.error_msg = Some(e.to_string());
-                        self.relay_info.status_msg = format!("Host failed: {e}");
-                    }
-                }
+                let pname = self.settings.player_name.clone();
+                let auth_url = self.settings.auth_server_url.trim().to_string();
+                let identity = self.identity.clone();
+                let pending = self.pending_ws_relay.clone();
+                self.ws_relay = None;
+                self.relay_info.connecting = true;
+                self.relay_info.error_msg = None;
+                self.relay_info.status_msg = if auth_url.is_empty() {
+                    format!("Connecting WebSocket {relay_addr}...")
+                } else {
+                    format!("Authenticating & hosting on {relay_addr}...")
+                };
+                wasm_bindgen_futures::spawn_local(async move {
+                    let token = if auth_url.is_empty() {
+                        None
+                    } else {
+                        match authenticate_async(auth_url, pname.clone(), identity).await {
+                            Ok(tok) => Some(tok),
+                            Err(AuthError::UsernameClaimed(msg))
+                            | Err(AuthError::Banned(msg)) => {
+                                *pending.borrow_mut() = Some(Err(msg));
+                                return;
+                            }
+                            Err(AuthError::Network(_)) | Err(AuthError::InvalidResponse(_)) => None,
+                        }
+                    };
+                    let res = WsRelayClient::connect_host_with_auth(
+                        &relay_addr,
+                        &secret,
+                        &room_password,
+                        &pname,
+                        meta,
+                        token.as_ref(),
+                    )
+                    .map_err(|e| format!("Host failed: {e}"));
+                    *pending.borrow_mut() = Some(res);
+                });
             }
             PrivateServerAction::EnterHostedWorld => {
                 if let Some(w) = self
@@ -897,28 +918,85 @@ impl WebApp {
                 code,
                 room_password,
             } => {
-                self.settings.relay_address = relay_addr.clone();
-                self.sync_settings_and_skin();
-                match WsRelayClient::connect_join(
-                    &relay_addr,
-                    &code,
-                    &room_password,
-                    &self.settings.player_name,
-                ) {
-                    Ok(cli) => {
-                        self.relay_info = cli.session_info();
-                        self.ws_relay = Some(cli);
-                    }
-                    Err(e) => {
-                        self.relay_info.error_msg = Some(e.to_string());
-                        self.relay_info.status_msg = format!("Join failed: {e}");
-                    }
+                if !relay_addr.trim().is_empty() {
+                    self.settings.relay_address = relay_addr.clone();
+                    self.sync_settings_and_skin();
                 }
+                let pname = self.settings.player_name.clone();
+                let auth_url = self.settings.auth_server_url.trim().to_string();
+                let default_relay = self.settings.relay_address.trim().to_string();
+                let identity = self.identity.clone();
+                let pending = self.pending_ws_relay.clone();
+                self.ws_relay = None;
+                self.relay_info.connecting = true;
+                self.relay_info.error_msg = None;
+                self.relay_info.status_msg = if relay_addr.trim().is_empty() {
+                    format!("Looking up room CBX-{code} & authenticating...")
+                } else {
+                    format!("Joining WebSocket room CBX-{code}...")
+                };
+                wasm_bindgen_futures::spawn_local(async move {
+                    let target_relay = if !relay_addr.trim().is_empty() {
+                        relay_addr.trim().to_string()
+                    } else if !auth_url.is_empty() {
+                        match resolve_room_async(auth_url.clone(), code.clone()).await {
+                            Ok(ep) => ep,
+                            Err(e) => {
+                                *pending.borrow_mut() = Some(Err(format!("{e}")));
+                                return;
+                            }
+                        }
+                    } else if !default_relay.is_empty() {
+                        default_relay
+                    } else {
+                        *pending.borrow_mut() = Some(Err(
+                            "No relay address or Auth Server URL configured".into(),
+                        ));
+                        return;
+                    };
+
+                    let token = if auth_url.is_empty() {
+                        None
+                    } else {
+                        match authenticate_async(auth_url, pname.clone(), identity).await {
+                            Ok(tok) => Some(tok),
+                            Err(AuthError::UsernameClaimed(msg))
+                            | Err(AuthError::Banned(msg)) => {
+                                *pending.borrow_mut() = Some(Err(msg));
+                                return;
+                            }
+                            Err(AuthError::Network(_)) | Err(AuthError::InvalidResponse(_)) => None,
+                        }
+                    };
+
+                    let res = WsRelayClient::connect_join_with_auth(
+                        &target_relay,
+                        &code,
+                        &room_password,
+                        &pname,
+                        token.as_ref(),
+                    )
+                    .map_err(|e| format!("Join failed: {e}"));
+                    *pending.borrow_mut() = Some(res);
+                });
             }
         }
     }
 
     fn poll_ws_relay(&mut self) {
+        if let Some(outcome) = self.pending_ws_relay.borrow_mut().take() {
+            match outcome {
+                Ok(cli) => {
+                    self.relay_info = cli.session_info();
+                    self.ws_relay = Some(cli);
+                }
+                Err(msg) => {
+                    self.relay_info.connecting = false;
+                    self.relay_info.error_msg = Some(msg.clone());
+                    self.relay_info.status_msg = msg;
+                }
+            }
+        }
         let Some(mut cli) = self.ws_relay.take() else {
             return;
         };
@@ -1038,8 +1116,6 @@ impl WebApp {
                                 self.end_world.mark_priority_dirty_with_neighbors(bp);
                             }
                             self.last_synced_dragon_defeated = true;
-                        } else if defeated && dimension == DimensionId::Nether {
-                            self.last_synced_colossus_defeated = true;
                         }
                     }
                     NetPacket::CrystalDestroyed { pillar_idx } => {
@@ -1621,24 +1697,6 @@ impl WebApp {
                 }
             }
         }
-        if !self.last_synced_colossus_defeated && self.mob_manager.colossus_defeated {
-            self.last_synced_colossus_defeated = true;
-            self.push_chat(
-                "§6Ash-Forge Colossus defeated! Claim the Ashen Core and light the End Altar!",
-            );
-            if let Some(ref ws) = self.ws_relay {
-                ws.send_boss_state(
-                    DimensionId::Nether,
-                    "cubex:ash_forge_colossus",
-                    0,
-                    300,
-                    Vec3::ZERO,
-                    0.0,
-                    0,
-                    true,
-                );
-            }
-        }
         if !self.last_synced_dragon_defeated && self.mob_manager.dragon_defeated {
             self.last_synced_dragon_defeated = true;
             let reg = self.registries.read();
@@ -1808,11 +1866,7 @@ impl WebApp {
                 if ws.role == RelayRole::Host {
                     for bdim in [DimensionId::Nether, DimensionId::End] {
                         if let Some(b) = self.mob_manager.mobs.iter().find(|m| {
-                            m.dimension == bdim
-                                && matches!(
-                                    m.kind,
-                                    NativeMobKind::AshForgeColossus | NativeMobKind::EnderDragon
-                                )
+                            m.dimension == bdim && m.kind == NativeMobKind::EnderDragon
                         }) {
                             ws.send_boss_state(
                                 bdim,
@@ -2359,15 +2413,15 @@ impl ApplicationHandler for WebApp {
                                     self.player.pos = Vec3::new(sp.x as f32 + 0.5, sy + 0.5, sp.z as f32 + 0.5);
                                     self.push_chat("§aWarped to Overworld.");
                                 }
-                                "nether" | "ash" | "ash-forge" => {
+                                "nether" => {
                                     for dz in -1..=1 {
                                         for dx in -1..=1 {
                                             self.generate_column_sync(dx, dz, DimensionId::Nether);
                                         }
                                     }
                                     self.player.dimension = DimensionId::Nether;
-                                    self.player.pos = Vec3::new(0.5, 50.0, 22.0);
-                                    self.push_chat("§cWarped to The Ash-Forge.");
+                                    self.player.pos = Vec3::new(0.5, 52.0, 0.5);
+                                    self.push_chat("§cWarped to The Nether.");
                                 }
                                 "end" | "the_end" => {
                                     for dz in -2..=2 {
@@ -2379,7 +2433,7 @@ impl ApplicationHandler for WebApp {
                                     self.player.pos = Vec3::new(0.5, 57.5, 42.5);
                                     self.push_chat("§dWarped to The End.");
                                 }
-                                _ => self.push_chat("§eUsage: /dim <overworld|ash|end>"),
+                                _ => self.push_chat("§eUsage: /dim <overworld|nether|end>"),
                             }
                         } else if !msg.is_empty() {
                             self.push_chat(format!("<{}> {msg}", self.settings.player_name));

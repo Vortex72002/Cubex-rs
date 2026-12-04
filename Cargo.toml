@@ -2,6 +2,7 @@
 name = "cubex-rs"
 version = "0.3.0"
 edition = "2021"
+license = "MIT"
 description = "Cubex — Native Rust Voxel Engine with Embedded LuaJIT & Mineclonia Compatibility"
 
 [lib]
@@ -19,6 +20,12 @@ bytemuck = { version = "1", features = ["derive"] }
 flate2 = "1"
 base64 = "0.22"
 sha1 = "0.10"
+sha2 = "0.10"
+hmac = "0.12"
+blake3 = "1.8"
+ed25519-dalek = { version = "2.2", default-features = false, features = ["fast", "zeroize"] }
+hex = "0.4"
+rust-embed = "8"
 parking_lot = "0.12"
 tracing = "0.1"
 anyhow = "1"
@@ -39,6 +46,7 @@ dirs = "5"
 rodio = { version = "0.20", default-features = false, features = ["vorbis"] }
 gilrs = "0.11"
 sysinfo = "0.37"
+ureq = { version = "3", default-features = false, features = ["rustls"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wgpu = { version = "24", default-features = false, features = ["wgsl", "webgpu", "webgl"] }
@@ -66,10 +74,39 @@ web-sys = { version = "0.3", features = [
     "Location",
     "Performance",
     "Navigator",
+    "Screen",
+    "Request",
+    "RequestInit",
+    "RequestMode",
+    "Response",
+    "Headers",
+    "Crypto",
+    "SubtleCrypto",
     "console",
     "EventTarget",
     "CssStyleDeclaration",
 ] }
+
+[package.metadata.deb]
+name = "cubex-rs"
+maintainer = "Vortex Studios <vortex@cubex.local>"
+copyright = "2026, Vortex Studios"
+extended-description = "Cubex-rs open-source voxel client powered by wgpu, LuaJIT, and Optimus."
+section = "games"
+priority = "optional"
+depends = "$auto"
+assets = [
+    ["target/release/cubex-rs", "usr/bin/", "755"],
+    ["assets/skins/carterpcs.png", "usr/share/cubex-rs/assets/skins/", "644"],
+]
+
+[package.metadata.android]
+package = "com.vortex.cubex_rs"
+apk_name = "Cubex-rs-Android-arm64"
+build_targets = ["aarch64-linux-android"]
+
+[package.metadata.android.application]
+label = "Cubex-rs"
 
 [profile.release]
 opt-level = 3

@@ -18,10 +18,11 @@ use cubex_rs::lua_api::{
     discover_and_sort_mods, drain_player_inventory_for_death, format_death_cause,
     LuaIncrementalBoot, LuaRuntime, ModSpec,
 };
+use cubex_rs::network::auth_client::{authenticate_sync, resolve_room_sync, AuthError};
 use cubex_rs::network::lan::{local_lan_ipv4, LanBeaconInfo, LanBroadcaster, DEFAULT_LAN_PORT};
 use cubex_rs::network::protocol::{
-    decode_chunk_data, run_dedicated_server, start_server_with_handle, LocalServerHandle,
-    NetClientSession, NetPacket, RemotePlayerState,
+    decode_chunk_data, start_server_with_handle, LocalServerHandle, NetClientSession, NetPacket,
+    RemotePlayerState,
 };
 use cubex_rs::network::relay::{
     PrivateServerSessionInfo, RelayEvent, RelayRole, RelayRoomMeta, UdpRelayClient,
@@ -81,8 +82,8 @@ use cubex_rs::world::mobs::{
     ActiveBossBar, MeleeNativeResult, MobManager, MobParticleKind, MobPlayerInput,
 };
 use cubex_rs::world::nether::{
-    ensure_nether_columns, generate_ash_forge_chunk, generate_nether_chunk,
-    nether_biome_name_at, NetherPalette, NETHER_CHUNK_Y_RANGE,
+    ensure_nether_columns, generate_nether_chunk, nether_biome_name_at, NetherPalette,
+    NETHER_CHUNK_Y_RANGE,
 };
 use cubex_rs::world::persistence::{
     load_dimension_chunks, load_player_by_name, load_world, save_dimension_chunks, save_world,
@@ -219,7 +220,7 @@ fn spawn_asset_preloader(
             );
             preloaded
                 .raw_cache
-                .extend(cubex_rs::world::build_progression_textures());
+                .extend(cubex_rs::world::build_classic_textures());
             let _ = assets_tx.send((preloaded, audio));
         })
         .expect("spawn cubex-preloader thread");
@@ -523,6 +524,7 @@ enum PendingRelayOutcome {
 
 struct CubexEngine {
     paths: EnginePaths,
+    identity: cubex_rs::identity::LocalIdentity,
     config: Arc<RwLock<MinetestConfig>>,
     settings: EngineSettings,
     audio: Arc<AudioEngine>,
@@ -599,7 +601,6 @@ struct CubexEngine {
     mob_manager: MobManager,
     boss_sync_accum: f32,
     last_synced_destroyed_pillars: u8,
-    last_synced_colossus_defeated: bool,
     last_synced_dragon_defeated: bool,
     pending_load: Option<WorldLoadPhase>,
     panorama_center: Vec3,
@@ -679,8 +680,10 @@ impl CubexEngine {
 
         let tokio_rt = tokio::runtime::Runtime::new()?;
         let servers_file = paths.cubex_data_dir.join("servers.json");
+        let identity = cubex_rs::identity::LocalIdentity::load_or_create(&paths.cubex_data_dir);
         let mut title_state = TitleScreenState::new(&paths.worlds_dir, &servers_file);
         title_state.available_skins = available_skins.clone();
+        title_state.hw_key_fingerprint = identity.short_fingerprint();
         let mut pause_state = PauseMenuState::default();
         pause_state.available_skins = available_skins.clone();
         let peers = [
@@ -704,6 +707,7 @@ impl CubexEngine {
 
         Ok(Self {
             paths,
+            identity,
             config,
             settings,
             audio,
@@ -780,7 +784,6 @@ impl CubexEngine {
             mob_manager: MobManager::new(1337),
             boss_sync_accum: 0.0,
             last_synced_destroyed_pillars: 0,
-            last_synced_colossus_defeated: false,
             last_synced_dragon_defeated: false,
             pending_load: None,
             panorama_center,
@@ -863,7 +866,7 @@ impl CubexEngine {
             engine.world.clone(),
             engine.config.clone(),
         )?;
-        cubex_rs::world::register_progression_catalog(&mut engine.registries.write());
+        cubex_rs::world::register_classic_catalog(&mut engine.registries.write());
         engine.palette = MapgenPalette::from_registries(&engine.registries.read());
         engine.nether_palette = NetherPalette::from_registries(&engine.registries.read());
         engine.end_palette = EndPalette::from_registries(&engine.registries.read());
@@ -1170,18 +1173,11 @@ impl CubexEngine {
                             })
                             .filter(|cpos| !existing.contains(cpos))
                             .collect();
-                        let wt_nether = *world_arc.world_type.read();
                         let chunks: Vec<Chunk> = {
                             let reg = reg_arc.read();
                             missing_coords
                                 .into_par_iter()
-                                .map(|cpos| {
-                                    if wt_nether == WorldGenType::Progression3D {
-                                        generate_ash_forge_chunk(cpos, seed, &pal, &reg)
-                                    } else {
-                                        generate_nether_chunk(cpos, seed, &pal, &reg)
-                                    }
-                                })
+                                .map(|cpos| generate_nether_chunk(cpos, seed, &pal, &reg))
                                 .collect()
                         };
                         if epoch_shared.load(Ordering::Acquire) != epoch {
@@ -1670,7 +1666,6 @@ impl CubexEngine {
         self.mob_manager = MobManager::new(info.seed);
         self.boss_sync_accum = 0.0;
         self.last_synced_destroyed_pillars = 0;
-        self.last_synced_colossus_defeated = false;
         self.last_synced_dragon_defeated = false;
         self.remote_players.clear();
         self.stream_players.clear();
@@ -1729,7 +1724,7 @@ impl CubexEngine {
             self.config.clone(),
         )
         .expect("LuaRuntime boot for entered world");
-        cubex_rs::world::register_progression_catalog(&mut new_reg.write());
+        cubex_rs::world::register_classic_catalog(&mut new_reg.write());
 
         self.palette = MapgenPalette::from_registries(&new_reg.read());
         self.nether_palette = NetherPalette::from_registries(&new_reg.read());
@@ -2175,15 +2170,10 @@ impl CubexEngine {
                             );
                             self.chat_messages.push("§aWarped to Overworld.".into());
                         }
-                        "nether" | "ash" | "ash-forge" | "ash_forge" => {
-                            let dest = if *self.world.world_type.read() == WorldGenType::Progression3D {
-                                Vec3::new(0.5, 50.0, 22.0)
-                            } else {
-                                Vec3::new(0.5, 52.0, 0.5)
-                            };
+                        "nether" => {
+                            let dest = Vec3::new(0.5, 52.0, 0.5);
                             self.teleport_player_to(DimensionId::Nether, dest);
-                            let lbl = DimensionId::Nether.display_label(*self.world.world_type.read());
-                            self.chat_messages.push(format!("§cWarped to {lbl}."));
+                            self.chat_messages.push("§cWarped to The Nether.".into());
                         }
                         "end" | "the_end" => {
                             self.teleport_player_to(DimensionId::End, Vec3::new(0.5, 57.5, 42.5));
@@ -2191,7 +2181,7 @@ impl CubexEngine {
                         }
                         _ => {
                             self.chat_messages
-                                .push("§eUsage: /dim <overworld|ash|end>".into());
+                                .push("§eUsage: /dim <overworld|nether|end>".into());
                         }
                     }
                 }
@@ -2894,7 +2884,7 @@ impl WindowedApp {
                         if let Some((preloaded, audio_arc)) = preloaded_assets.take() {
                             let b_done = boot.take().unwrap();
                             let lua_rt = b_done.finish();
-                            cubex_rs::world::register_progression_catalog(
+                            cubex_rs::world::register_classic_catalog(
                                 &mut self.engine.registries.write(),
                             );
                             {
@@ -5293,8 +5283,6 @@ impl WindowedApp {
                         self.engine.end_world.mark_priority_dirty_with_neighbors(p);
                     }
                     self.engine.last_synced_dragon_defeated = true;
-                } else if defeated && dimension == DimensionId::Nether {
-                    self.engine.last_synced_colossus_defeated = true;
                 }
             }
             NetPacket::CrystalDestroyed { pillar_idx } => {
@@ -5651,19 +5639,40 @@ impl WindowedApp {
                     host_name: self.engine.settings.player_name.clone(),
                 };
                 let pname = self.engine.settings.player_name.clone();
+                let auth_url = self.engine.settings.auth_server_url.trim().to_string();
+                let identity = self.engine.identity.clone();
                 let pending = self.engine.relay_pending.clone();
                 self.engine.relay_info.connecting = true;
                 self.engine.relay_info.error_msg = None;
-                self.engine.relay_info.status_msg =
-                    format!("Creating Private Room on {relay_addr}...");
+                self.engine.relay_info.status_msg = if auth_url.is_empty() {
+                    format!("Creating Private Room on {relay_addr}...")
+                } else {
+                    format!("Authenticating & Creating Private Room on {relay_addr}...")
+                };
 
                 std::thread::spawn(move || {
-                    let res = UdpRelayClient::create_room(
+                    let token = if auth_url.is_empty() {
+                        None
+                    } else {
+                        match authenticate_sync(&auth_url, &pname, &identity) {
+                            Ok(tok) => Some(tok),
+                            Err(AuthError::UsernameClaimed(msg))
+                            | Err(AuthError::Banned(msg)) => {
+                                *pending.lock() = Some(PendingRelayOutcome::Hosted(Err(
+                                    anyhow::anyhow!("{msg}"),
+                                )));
+                                return;
+                            }
+                            Err(AuthError::Network(_)) | Err(AuthError::InvalidResponse(_)) => None,
+                        }
+                    };
+                    let res = UdpRelayClient::create_room_with_auth(
                         &relay_addr,
                         &secret,
                         &room_password,
                         &pname,
                         meta,
+                        token.as_ref(),
                     );
                     *pending.lock() = Some(PendingRelayOutcome::Hosted(res));
                 });
@@ -5712,14 +5721,63 @@ impl WindowedApp {
             } => {
                 self.engine.relay_session = None;
                 let pname = self.engine.settings.player_name.clone();
+                let auth_url = self.engine.settings.auth_server_url.trim().to_string();
+                let default_relay = self.engine.settings.relay_address.trim().to_string();
+                let identity = self.engine.identity.clone();
                 let pending = self.engine.relay_pending.clone();
                 self.engine.relay_info.connecting = true;
                 self.engine.relay_info.error_msg = None;
-                self.engine.relay_info.status_msg =
-                    format!("Joining room CBX-{code} via {relay_addr}...");
+                self.engine.relay_info.status_msg = if relay_addr.trim().is_empty() {
+                    format!("Looking up room CBX-{code} & authenticating...")
+                } else {
+                    format!("Joining room CBX-{code} via {relay_addr}...")
+                };
 
                 std::thread::spawn(move || {
-                    let res = UdpRelayClient::join_room(&relay_addr, &code, &room_password, &pname);
+                    let target_relay = if !relay_addr.trim().is_empty() {
+                        relay_addr.trim().to_string()
+                    } else if !auth_url.is_empty() {
+                        match resolve_room_sync(&auth_url, &code) {
+                            Ok(ep) => ep,
+                            Err(e) => {
+                                *pending.lock() = Some(PendingRelayOutcome::Joined(Err(
+                                    anyhow::anyhow!("{e}"),
+                                )));
+                                return;
+                            }
+                        }
+                    } else if !default_relay.is_empty() {
+                        default_relay
+                    } else {
+                        *pending.lock() = Some(PendingRelayOutcome::Joined(Err(anyhow::anyhow!(
+                            "No relay address or Auth Server URL configured"
+                        ))));
+                        return;
+                    };
+
+                    let token = if auth_url.is_empty() {
+                        None
+                    } else {
+                        match authenticate_sync(&auth_url, &pname, &identity) {
+                            Ok(tok) => Some(tok),
+                            Err(AuthError::UsernameClaimed(msg))
+                            | Err(AuthError::Banned(msg)) => {
+                                *pending.lock() = Some(PendingRelayOutcome::Joined(Err(
+                                    anyhow::anyhow!("{msg}"),
+                                )));
+                                return;
+                            }
+                            Err(AuthError::Network(_)) | Err(AuthError::InvalidResponse(_)) => None,
+                        }
+                    };
+
+                    let res = UdpRelayClient::join_room_with_auth(
+                        &target_relay,
+                        &code,
+                        &room_password,
+                        &pname,
+                        token.as_ref(),
+                    );
                     *pending.lock() = Some(PendingRelayOutcome::Joined(res));
                 });
             }
@@ -7523,30 +7581,6 @@ impl WindowedApp {
                         }
                     }
                 }
-                if !self.engine.last_synced_colossus_defeated
-                    && self.engine.mob_manager.colossus_defeated
-                {
-                    self.engine.last_synced_colossus_defeated = true;
-                    if self.engine.player.dimension == DimensionId::Nether {
-                        let mut ps = self.engine.player_state.write();
-                        ps.xp_level += 5;
-                    }
-                    self.engine.chat_messages.push(
-                        "§6Ash-Forge Colossus defeated! Claim the Ashen Core and light the End Altar!".into(),
-                    );
-                    if let Some(ref relay) = self.engine.relay_session {
-                        relay.send_boss_state(
-                            DimensionId::Nether,
-                            "cubex:ash_forge_colossus",
-                            0,
-                            300,
-                            Vec3::ZERO,
-                            0.0,
-                            0,
-                            true,
-                        );
-                    }
-                }
                 if !self.engine.last_synced_dragon_defeated
                     && self.engine.mob_manager.dragon_defeated
                 {
@@ -7618,11 +7652,8 @@ impl WindowedApp {
                             for dim in [DimensionId::Nether, DimensionId::End] {
                                 if let Some(b) = self.engine.mob_manager.mobs.iter().find(|m| {
                                     m.dimension == dim
-                                        && matches!(
-                                            m.kind,
-                                            cubex_rs::world::mobs::NativeMobKind::AshForgeColossus
-                                                | cubex_rs::world::mobs::NativeMobKind::EnderDragon
-                                        )
+                                        && m.kind
+                                            == cubex_rs::world::mobs::NativeMobKind::EnderDragon
                                 }) {
                                     relay.send_boss_state(
                                         dim,
@@ -10830,25 +10861,6 @@ pub(crate) fn main() -> anyhow::Result<()> {
     }
     if args.iter().any(|a| a == "--bench-startup") {
         return run_bench_startup();
-    }
-
-    if args.iter().any(|a| a == "--dedicated") {
-        let paths = EnginePaths::resolve();
-        let mut world_dir = paths.worlds_dir.join("Cubex_Dedicated");
-        let mut port = DEFAULT_LAN_PORT;
-        let mut i = 1;
-        while i < args.len() {
-            if args[i] == "--world" && i + 1 < args.len() {
-                world_dir = PathBuf::from(&args[i + 1]);
-                i += 2;
-            } else if args[i] == "--port" && i + 1 < args.len() {
-                port = args[i + 1].parse().unwrap_or(DEFAULT_LAN_PORT);
-                i += 2;
-            } else {
-                i += 1;
-            }
-        }
-        return run_dedicated_server(&world_dir, port);
     }
 
     let qa_playthrough_out = match parse_qa_args(&args)? {

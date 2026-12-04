@@ -8,8 +8,6 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::io::{Read, Write};
 #[cfg(not(target_arch = "wasm32"))]
-use std::path::Path;
-#[cfg(not(target_arch = "wasm32"))]
 use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::Arc;
@@ -22,17 +20,7 @@ use tokio::net::{TcpListener, TcpStream};
 #[cfg(not(target_arch = "wasm32"))]
 use tokio::sync::{broadcast, mpsc};
 
-#[cfg(not(target_arch = "wasm32"))]
-use crate::config::MinetestConfig;
-#[cfg(not(target_arch = "wasm32"))]
-use crate::lua_api::LuaRuntime;
-#[cfg(not(target_arch = "wasm32"))]
-use crate::network::lan::{LanBeaconInfo, LanBroadcaster};
-#[cfg(not(target_arch = "wasm32"))]
-use crate::paths::EnginePaths;
 use crate::registry::EngineRegistries;
-#[cfg(not(target_arch = "wasm32"))]
-use crate::world::mapgen::{generate_chunk, MapgenPalette};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::world::{world_to_chunk, WorldStore};
 use crate::world::dimension::DimensionId;
@@ -859,48 +847,6 @@ impl Drop for NetClientSession {
     fn drop(&mut self) {
         self.disconnect();
     }
-}
-
-pub fn run_dedicated_server(world_dir: &Path, port: u16) -> anyhow::Result<()> {
-    let paths = EnginePaths::resolve();
-    paths.ensure_dirs();
-    let registries = Arc::new(RwLock::new(EngineRegistries::new()));
-    let world = Arc::new(WorldStore::new(world_dir, 1337));
-    let config = Arc::new(RwLock::new(MinetestConfig::load(&paths.conf_file)));
-
-    let rt_lua = LuaRuntime::boot(paths, registries.clone(), world.clone(), config)?;
-    println!(
-        "[Dedicated] Mineclonia loaded: {} mods ({} nodes, {} recipes)",
-        rt_lua.load_report.mods_loaded,
-        registries.read().node_count(),
-        registries.read().crafts.len()
-    );
-
-    let palette = MapgenPalette::from_registries(&registries.read());
-    for cz in -2..=2 {
-        for cx in -2..=2 {
-            for cy in -1..=1 {
-                let ch = generate_chunk(IVec3::new(cx, cy, cz), world.seed, &palette, &registries.read());
-                world.insert_chunk(ch);
-            }
-        }
-    }
-
-    let tokio_rt = tokio::runtime::Runtime::new()?;
-    tokio_rt.block_on(async move {
-        let (bound_port, _) = start_server(port, world, registries).await?;
-        let _beacon = LanBroadcaster::spawn(LanBeaconInfo {
-            name: "Dedicated Cubex Server".into(),
-            port: bound_port,
-            motd: "§aCubex-RS Dedicated Server\n§7Mineclonia Native Rust".into(),
-            players_online: 0,
-            players_max: 32,
-        });
-        println!("[Dedicated] Listening on 0.0.0.0:{bound_port} (LAN broadcast active, Ctrl+C to stop)");
-        tokio::signal::ctrl_c().await?;
-        Ok::<(), anyhow::Error>(())
-    })?;
-    Ok(())
 }
 
 #[cfg(test)]
